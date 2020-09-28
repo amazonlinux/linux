@@ -91,6 +91,12 @@ endef
 emit_tests:
 	$(EMIT_TESTS)
 
+emit_list:
+	@for TEST in $(TEST_GEN_PROGS) $(TEST_CUSTOM_PROGS) $(TEST_PROGS); do \
+		BASENAME_TEST=`basename $$TEST`;	\
+		echo "$(COLLECTION):$$BASENAME_TEST";	\
+	done
+
 # define if isn't already. It is undefined in make O= case.
 ifeq ($(RM),)
 RM := rm -f
@@ -126,4 +132,4 @@ $(OUTPUT)/%.o:%.S
 $(OUTPUT)/%:%.S
 	$(LINK.S) $^ $(LDLIBS) -o $@
 
-.PHONY: run_tests all clean install emit_tests
+.PHONY: run_tests all clean install emit_tests emit_list
