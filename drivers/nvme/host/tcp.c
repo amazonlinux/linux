@@ -1631,6 +1631,16 @@ static int nvme_tcp_alloc_queue(struct nvme_ctrl *nctrl, int qid)
 		goto err_destroy_mutex;
 	}
 
+	/*
+	 * Take a netns reference for the kernel socket. Without it the netns can
+	 * be freed while the socket is still alive after close(), e.g. in
+	 * FIN_WAIT_1, and the TCP timers then use a freed netns. Open-code
+	 * sk_net_refcnt_upgrade(), as the smb client and smc do in this tree.
+	 */
+	queue->sock->sk->sk_net_refcnt = 1;
+	get_net_track(ctrl->net, &queue->sock->sk->ns_tracker, GFP_KERNEL);
+	sock_inuse_add(ctrl->net, 1);
+
 	nvme_tcp_reclassify_socket(queue->sock);
 
 	/* Single syn retry */
