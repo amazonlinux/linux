@@ -1800,8 +1800,13 @@ bool io_wq_put_work(struct io_wq_work *work, struct io_wq_work **linked)
 	if (!req_ref_put_and_test(req))
 		return false;
 
-	if (unlikely(req->flags & IO_REQ_LINK_FLAGS))
+	if (unlikely(req->flags & IO_REQ_LINK_FLAGS)) {
+		struct io_ring_ctx *ctx = req->ctx;
+
+		mutex_lock(&ctx->uring_lock);
 		nxt = io_req_find_next(req);
+		mutex_unlock(&ctx->uring_lock);
+	}
 	if (nxt)
 		*linked = &nxt->work;
 	return true;
