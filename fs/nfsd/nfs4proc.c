@@ -1262,6 +1262,9 @@ static void nfs4_put_copy(struct nfsd4_copy *copy)
 	if (!refcount_dec_and_test(&copy->refcount))
 		return;
 	atomic_dec(&copy->cp_nn->pending_async_copies);
+	/* Drop the task_struct pinned in nfsd4_copy(); NULL on sync copies. */
+	if (copy->copy_task)
+		put_task_struct(copy->copy_task);
 	kfree(copy->cp_src);
 	kfree(copy);
 }
@@ -1282,7 +1285,14 @@ static struct nfsd4_copy *nfsd4_unhash_copy(struct nfs4_client *clp)
 		copy = list_first_entry(&clp->async_copies, struct nfsd4_copy,
 					copies);
 		refcount_inc(&copy->refcount);
-		copy->cp_clp = NULL;
+		/*
+		 * The copy is no longer visible to cleanup_async_copy() via
+		 * cp_clp, so drop its s2s_cp_stateids entry here while cp_clp
+		 * is still valid.
+		 */
+		nfs4_free_copy_state(copy);
+		/* Pairs with smp_load_acquire() in nfsd4_send_cb_offload(). */
+		smp_store_release(&copy->cp_clp, NULL);
 		if (!list_empty(&copy->copies))
 			list_del_init(&copy->copies);
 	}
@@ -1702,20 +1712,40 @@ static void release_copy_files(struct nfsd4_copy *copy)
 
 static void cleanup_async_copy(struct nfsd4_copy *copy)
 {
-	nfs4_free_copy_state(copy);
-	release_copy_files(copy);
-	if (copy->cp_clp) {
-		spin_lock(&copy->cp_clp->async_lock);
-		if (!list_empty(&copy->copies))
-			list_del_init(&copy->copies);
-		spin_unlock(&copy->cp_clp->async_lock);
+	struct nfs4_client *clp = READ_ONCE(copy->cp_clp);
+
+	/*
+	 * nfsd4_unhash_copy() clears cp_clp under async_lock after freeing
+	 * the copy stateid itself, so recheck it under the lock to make
+	 * exactly one of the two paths do so. Reading cp_clp only once also
+	 * avoids dereferencing a pointer that was cleared in between.
+	 */
+	if (clp) {
+		spin_lock(&clp->async_lock);
+		if (copy->cp_clp) {
+			nfs4_free_copy_state(copy);
+			if (!list_empty(&copy->copies))
+				list_del_init(&copy->copies);
+		}
+		spin_unlock(&clp->async_lock);
 	}
+	release_copy_files(copy);
 	nfs4_put_copy(copy);
 }
 
 static void nfsd4_send_cb_offload(struct nfsd4_copy *copy, __be32 nfserr)
 {
+	struct nfs4_client *clp;
 	struct nfsd4_cb_offload *cbo;
+
+	/*
+	 * Pairs with smp_store_release(&cp_clp) in nfsd4_unhash_copy().
+	 * cp_clp is NULL when called via nfsd4_shutdown_copy() during
+	 * client destruction. Skip the callback; the client is gone.
+	 */
+	clp = smp_load_acquire(&copy->cp_clp);
+	if (!clp)
+		return;
 
 	cbo = kzalloc(sizeof(*cbo), GFP_KERNEL);
 	if (!cbo)
@@ -1725,9 +1755,9 @@ static void nfsd4_send_cb_offload(struct nfsd4_copy *copy, __be32 nfserr)
 	memcpy(&cbo->co_fh, &copy->fh, sizeof(copy->fh));
 	cbo->co_nfserr = nfserr;
 
-	nfsd4_init_cb(&cbo->co_cb, copy->cp_clp, &nfsd4_cb_offload_ops,
+	nfsd4_init_cb(&cbo->co_cb, clp, &nfsd4_cb_offload_ops,
 		      NFSPROC4_CLNT_CB_OFFLOAD);
-	trace_nfsd_cb_offload(copy->cp_clp, &cbo->co_res.cb_stateid,
+	trace_nfsd_cb_offload(clp, &cbo->co_res.cb_stateid,
 			      &cbo->co_fh, copy->cp_count, nfserr);
 	nfsd4_run_cb(&cbo->co_cb);
 }
@@ -1807,6 +1837,8 @@ nfsd4_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	memcpy(&copy->fh, &cstate->current_fh.fh_handle,
 		sizeof(struct knfsd_fh));
 	if (nfsd4_copy_is_async(copy)) {
+		struct task_struct *task;
+
 		async_copy = kzalloc(sizeof(struct nfsd4_copy), GFP_KERNEL);
 		if (!async_copy)
 			goto out_err;
@@ -1828,10 +1860,16 @@ nfsd4_copy(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 			sizeof(result->cb_stateid));
 		memcpy(&async_copy->cp_res.cb_stateid, &result->cb_stateid,
 			sizeof(result->cb_stateid));
-		async_copy->copy_task = kthread_create(nfsd4_do_async_copy,
-				async_copy, "%s", "copy thread");
-		if (IS_ERR(async_copy->copy_task))
+		task = kthread_create(nfsd4_do_async_copy, async_copy,
+				      "%s", "copy thread");
+		if (IS_ERR(task))
 			goto out_err;
+		/*
+		 * Pin the task_struct so kthread_stop() is safe after this
+		 * one-shot kthread exits. Released by nfs4_put_copy().
+		 */
+		get_task_struct(task);
+		async_copy->copy_task = task;
 		spin_lock(&async_copy->cp_clp->async_lock);
 		list_add(&async_copy->copies,
 				&async_copy->cp_clp->async_copies);
