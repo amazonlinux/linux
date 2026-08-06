@@ -12669,6 +12669,12 @@ SYSCALL_DEFINE5(perf_event_open,
 	}
 not_move_group:
 
+	/* Recheck under ctx::mutex to serialize against remove-on-exec. */
+	if (group_leader && group_leader->state <= PERF_EVENT_STATE_EXIT) {
+		err = -ENODEV;
+		goto err_locked;
+	}
+
 	if (ctx->task == TASK_TOMBSTONE) {
 		err = -ESRCH;
 		goto err_locked;
