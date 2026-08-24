@@ -48,9 +48,14 @@ struct i915_vma *i915_vma_alloc(void)
 	return kmem_cache_zalloc(global.slab_vmas, GFP_KERNEL);
 }
 
+static void __i915_vma_free_rcu(struct rcu_head *head)
+{
+	kmem_cache_free(global.slab_vmas, container_of(head, struct i915_vma, rcu));
+}
+
 void i915_vma_free(struct i915_vma *vma)
 {
-	return kmem_cache_free(global.slab_vmas, vma);
+	call_rcu(&vma->rcu, __i915_vma_free_rcu);
 }
 
 #if IS_ENABLED(CONFIG_DRM_I915_ERRLOG_GEM) && IS_ENABLED(CONFIG_DRM_DEBUG_MM)

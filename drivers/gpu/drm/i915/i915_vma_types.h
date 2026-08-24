@@ -276,6 +276,10 @@ struct i915_vma {
 	struct list_head evict_link;
 
 	struct list_head closed_link;
+
+	/** rcu head for the deferred free in i915_vma_free() */
+	struct rcu_head rcu;
+
 };
 
 #endif
