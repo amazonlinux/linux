@@ -5026,6 +5026,12 @@ int generic_access_phys(struct vm_area_struct *vma, unsigned long addr,
 		return -EINVAL;
 
 	/*
+	 * Limit access to one page at a time, as that's what follow_phys()
+	 * guarantees; expect the caller to retry to read larger ranges.
+	 */
+	len = min_t(int, len, PAGE_SIZE - offset);
+
+	/*
 	 * Reject anything that looks like ordinary RAM, including anonymous
 	 * folios in CoW mappings or allocated kernel memory. Note that we
 	 * cannot distinguish memblock allocations from non-RAM reliably, so
@@ -5035,7 +5041,7 @@ int generic_access_phys(struct vm_area_struct *vma, unsigned long addr,
 	if (page && !PageReserved(page))
 		return -EINVAL;
 
-	maddr = ioremap_prot(phys_addr, PAGE_ALIGN(len + offset), prot);
+	maddr = ioremap_prot(phys_addr, PAGE_SIZE, prot);
 	if (!maddr)
 		return -ENOMEM;
 
