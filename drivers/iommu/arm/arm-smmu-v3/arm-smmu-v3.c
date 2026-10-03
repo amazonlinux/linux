@@ -2263,6 +2263,38 @@ static void arm_smmu_tlb_inv_range_domain(unsigned long iova, size_t size,
 	arm_smmu_atc_inv_domain(smmu_domain, iova, size);
 }
 
+/*
+ * Generate a range invalidation for ARM_SMMU_OPT_FULL_CONT_RANGE_INV by
+ * ensuring the entire SVA requested range is covered with a single range
+ * invalidation command. The scale is adjusted so that the range invalidation
+ * may extend past the end of the requested range. This ensures that any CONT
+ * the MM is invalidating is covered by a single range invalidation. TTL and
+ * LEAF are always 0 because this is only used by SVA.
+ */
+static bool arm_smmu_tlb_inv_single_range(struct arm_smmu_cmdq_ent *cmd,
+					  unsigned long iova, size_t size,
+					  struct arm_smmu_domain *smmu_domain)
+{
+	/* Get the leaf page size */
+	u8 tgsz_lg2 = __ffs(smmu_domain->domain.pgsize_bitmap);
+	u64 cur_tg = iova >> tgsz_lg2;
+	u64 num_tg = ((iova + size - 1) >> tgsz_lg2) - cur_tg + 1;
+	unsigned int scale = fls64((num_tg - 1) / 32);
+
+	if (scale > 31)
+		return false;
+
+	cmd->tlbi.num = DIV_ROUND_UP_ULL(num_tg, 1ULL << scale) - 1;
+	cmd->tlbi.scale = scale;
+	cmd->tlbi.leaf = false;
+	cmd->tlbi.ttl = 0;
+	/* Convert page size of 12,14,16 (log2) to 1,2,3 */
+	cmd->tlbi.tg = (tgsz_lg2 - 10) / 2;
+	cmd->tlbi.addr = cur_tg << tgsz_lg2;
+	arm_smmu_cmdq_issue_cmd_with_sync(smmu_domain->smmu, cmd);
+	return true;
+}
+
 void arm_smmu_tlb_inv_range_asid(unsigned long iova, size_t size, int asid,
 				 size_t granule, bool leaf,
 				 struct arm_smmu_domain *smmu_domain)
@@ -2275,6 +2307,16 @@ void arm_smmu_tlb_inv_range_asid(unsigned long iova, size_t size, int asid,
 			.leaf	= leaf,
 		},
 	};
+	/* SVA is the only user of this function */
+	bool single_range_inv =
+		smmu_domain->smmu->options & ARM_SMMU_OPT_FULL_CONT_RANGE_INV;
+
+	if (single_range_inv && size > granule) {
+		if (!arm_smmu_tlb_inv_single_range(&cmd, iova, size,
+						   smmu_domain))
+			arm_smmu_tlb_inv_asid(smmu_domain->smmu, asid);
+		return;
+	}
 
 	__arm_smmu_tlb_inv_range(&cmd, iova, size, granule, smmu_domain);
 }
@@ -4137,6 +4179,7 @@ static int arm_smmu_device_reset(struct arm_smmu_device *smmu)
 #define IIDR_IMPLEMENTER_ARM		0x43b
 #define IIDR_PRODUCTID_ARM_MMU_600	0x483
 #define IIDR_PRODUCTID_ARM_MMU_700	0x487
+#define IIDR_PRODUCTID_ARM_MMU_S3	0x498
 
 static void arm_smmu_device_iidr_probe(struct arm_smmu_device *smmu)
 {
@@ -4166,6 +4209,14 @@ static void arm_smmu_device_iidr_probe(struct arm_smmu_device *smmu)
 			smmu->options |= ARM_SMMU_OPT_CMDQ_FORCE_SYNC;
 			/* Arm errata 2268618, 2812531 */
 			smmu->features &= ~ARM_SMMU_FEAT_NESTING;
+			/* Arm errata 3777127 */
+			smmu->options |= ARM_SMMU_OPT_FULL_CONT_RANGE_INV;
+			break;
+		case IIDR_PRODUCTID_ARM_MMU_S3:
+			/* Arm errata 3673557 */
+			if (variant < 1 || (variant == 1 && revision < 1))
+				smmu->options |=
+					ARM_SMMU_OPT_FULL_CONT_RANGE_INV;
 			break;
 		}
 		break;
