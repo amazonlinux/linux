@@ -6410,13 +6410,29 @@ static struct page *__ne_alloc_contig(unsigned long nr_pages,
 	return page;
 }
 
+/*
+ * Zero in NE_MIN_MEM_REGION_SIZE steps so a multi-GiB chunk does not hog
+ * the CPU between scheduling points.
+ */
+static void ne_zero_contig(struct page *page, unsigned long nr_pages)
+{
+	unsigned long step = NE_MIN_MEM_REGION_SIZE >> PAGE_SHIFT;
+	unsigned long i;
+
+	for (i = 0; i < nr_pages; i += step) {
+		memset(page_address(page + i), 0,
+		       min(step, nr_pages - i) << PAGE_SHIFT);
+		cond_resched();
+	}
+}
+
 struct page *ne_alloc_contig(unsigned long nr_pages,
 			     struct cma **out_cma, int nid)
 {
 	struct page *page = __ne_alloc_contig(nr_pages, out_cma, nid);
 
 	if (page)
-		memset(page_address(page), 0, nr_pages << PAGE_SHIFT);
+		ne_zero_contig(page, nr_pages);
 
 	return page;
 }
