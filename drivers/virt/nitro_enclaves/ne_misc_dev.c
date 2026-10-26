@@ -6342,8 +6342,9 @@ static const struct vm_operations_struct ne_contig_vm_ops = {
  *
  * The pages are NOT zeroed: CMA pool pages may contain residual data from
  * prior use by the general page allocator (MIGRATE_CMA), so every caller
- * must zero them before they reach an enclave (ne_alloc_contig() does), to
- * keep sensitive parent data from leaking into enclave guests.
+ * must zero them before they reach an enclave (ne_alloc_contig() and
+ * ne_mmap() do), to keep sensitive parent data from leaking into enclave
+ * guests.
  */
 static struct page *__ne_alloc_contig(unsigned long nr_pages,
 				      struct cma **out_cma, int nid)
@@ -6443,6 +6444,7 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 	unsigned long remaining = size;
 	unsigned long vaddr = vma->vm_start;
 	struct ne_contig_vma_priv *priv;
+	struct ne_contig_alloc *alloc;
 	int nid = NUMA_NO_NODE;
 	unsigned long offset;
 	int rc = 0;
@@ -6494,9 +6496,12 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP | VM_MIXEDMAP);
 
 	/*
-	 * Take the pool mutex killably and check for fatal signals between
-	 * allocation attempts, so a stalled allocation does not hold every
-	 * other mapping behind a task that cannot be killed.
+	 * Claim every chunk of the mapping under the pool mutex, so a mapping
+	 * takes all the space it needs before the next mmap() searches, then
+	 * zero and map the pages after dropping it. The kernel-internal
+	 * donations in ne_pci_dev.c do not take this lock and may still
+	 * allocate in between. The lock is killable, and both the search and
+	 * the zero-and-map loop check for fatal signals as they go.
 	 */
 	if (mutex_lock_killable(&ne_contig_mutex)) {
 		rc = -EINTR;
@@ -6507,8 +6512,6 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 		struct page *page = NULL;
 		struct cma *from_cma = NULL;
 		unsigned long chunk;
-		unsigned long p;
-		struct ne_contig_alloc *alloc;
 
 		for (chunk = remaining; chunk >= NE_MIN_MEM_REGION_SIZE;
 		     chunk >>= 1) {
@@ -6521,8 +6524,8 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 				goto err_unlock;
 			}
 
-			page = ne_alloc_contig(chunk >> PAGE_SHIFT, &from_cma,
-					       nid);
+			page = __ne_alloc_contig(chunk >> PAGE_SHIFT,
+						 &from_cma, nid);
 			if (page)
 				break;
 		}
@@ -6559,18 +6562,47 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 		list_add_tail(&alloc->list, &priv->allocs);
 		mutex_unlock(&priv->lock);
 
-		for (p = 0; p < (chunk >> PAGE_SHIFT); p++) {
-			rc = vm_insert_page(vma, vaddr + (p << PAGE_SHIFT),
-					    page + p);
-			if (rc)
-				goto err_unlock;
-		}
-
-		vaddr += chunk;
 		remaining -= chunk;
 	}
 
 	mutex_unlock(&ne_contig_mutex);
+
+	/*
+	 * priv->allocs is only appended above and no other path can reach priv
+	 * before ->mmap returns (the caller holds the mmap write lock), so walk
+	 * it unlocked: vm_insert_page() allocates page tables and may sleep.
+	 */
+	list_for_each_entry(alloc, &priv->allocs, list) {
+		unsigned long step = NE_MIN_MEM_REGION_SIZE >> PAGE_SHIFT;
+		unsigned long i, p;
+
+		/*
+		 * Zero and map one 2 MiB step at a time, stopping between steps
+		 * if the task is killed. Stopping early is safe: nothing outside
+		 * this mapping can see the pages yet, and err_release zaps what
+		 * is mapped and releases every chunk, zeroed or not.
+		 */
+		for (i = 0; i < alloc->nr_pages; i += step) {
+			unsigned long n = min(step, alloc->nr_pages - i);
+
+			if (fatal_signal_pending(current)) {
+				rc = -EINTR;
+				goto err_release;
+			}
+
+			ne_zero_contig(alloc->page + i, n);
+
+			for (p = i; p < i + n; p++) {
+				rc = vm_insert_page(vma,
+						    vaddr + (p << PAGE_SHIFT),
+						    alloc->page + p);
+				if (rc)
+					goto err_release;
+			}
+		}
+
+		vaddr += alloc->nr_pages << PAGE_SHIFT;
+	}
 
 	return 0;
 
