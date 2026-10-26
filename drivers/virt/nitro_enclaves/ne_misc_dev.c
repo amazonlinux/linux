@@ -6340,13 +6340,13 @@ static const struct vm_operations_struct ne_contig_vm_ops = {
  *       Callers preferring any node over failure retry with NUMA_NO_NODE
  *       (see ne_system_ram_donate_one()).
  *
- * Returns zeroed pages. CMA pool pages may contain residual data from
- * prior use by the general page allocator (MIGRATE_CMA), so we zero
- * unconditionally to prevent sensitive parent data from leaking into
- * enclave guests via donated memory.
+ * The pages are NOT zeroed: CMA pool pages may contain residual data from
+ * prior use by the general page allocator (MIGRATE_CMA), so every caller
+ * must zero them before they reach an enclave (ne_alloc_contig() does), to
+ * keep sensitive parent data from leaking into enclave guests.
  */
-struct page *ne_alloc_contig(unsigned long nr_pages,
-			     struct cma **out_cma, int nid)
+static struct page *__ne_alloc_contig(unsigned long nr_pages,
+				      struct cma **out_cma, int nid)
 {
 	struct page *page = NULL;
 	unsigned int align_order = ilog2(NE_MIN_MEM_REGION_SIZE >> PAGE_SHIFT);
@@ -6406,6 +6406,14 @@ struct page *ne_alloc_contig(unsigned long nr_pages,
 				*out_cma = default_cma;
 		}
 	}
+
+	return page;
+}
+
+struct page *ne_alloc_contig(unsigned long nr_pages,
+			     struct cma **out_cma, int nid)
+{
+	struct page *page = __ne_alloc_contig(nr_pages, out_cma, nid);
 
 	if (page)
 		memset(page_address(page), 0, nr_pages << PAGE_SHIFT);
