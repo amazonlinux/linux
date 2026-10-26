@@ -6493,7 +6493,15 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 	vma->vm_private_data = priv;
 	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP | VM_MIXEDMAP);
 
-	mutex_lock(&ne_contig_mutex);
+	/*
+	 * Take the pool mutex killably and check for fatal signals between
+	 * allocation attempts, so a stalled allocation does not hold every
+	 * other mapping behind a task that cannot be killed.
+	 */
+	if (mutex_lock_killable(&ne_contig_mutex)) {
+		rc = -EINTR;
+		goto err_release;
+	}
 
 	while (remaining > 0) {
 		struct page *page = NULL;
@@ -6508,6 +6516,11 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 			if (!chunk)
 				break;
 
+			if (fatal_signal_pending(current)) {
+				rc = -EINTR;
+				goto err_unlock;
+			}
+
 			page = ne_alloc_contig(chunk >> PAGE_SHIFT, &from_cma,
 					       nid);
 			if (page)
@@ -6516,7 +6529,7 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 
 		if (!page) {
 			rc = -ENOMEM;
-			goto err_release;
+			goto err_unlock;
 		}
 
 		alloc = kzalloc(sizeof(*alloc), GFP_KERNEL);
@@ -6535,7 +6548,7 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 					put_page(page + j);
 			}
 			rc = -ENOMEM;
-			goto err_release;
+			goto err_unlock;
 		}
 
 		alloc->page = page;
@@ -6550,7 +6563,7 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 			rc = vm_insert_page(vma, vaddr + (p << PAGE_SHIFT),
 					    page + p);
 			if (rc)
-				goto err_release;
+				goto err_unlock;
 		}
 
 		vaddr += chunk;
@@ -6561,8 +6574,9 @@ static int ne_mmap(struct file *file, struct vm_area_struct *vma)
 
 	return 0;
 
-err_release:
+err_unlock:
 	mutex_unlock(&ne_contig_mutex);
+err_release:
 	/*
 	 * A failing ->mmap never gets vm_ops->close on this kernel (the VMA is
 	 * freed without vma_close() and never entered into the maple tree), so
