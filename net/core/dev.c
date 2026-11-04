@@ -5978,9 +5978,17 @@ static inline void skb_gro_reset_offset(struct sk_buff *skb, u32 nhoff)
 	}
 }
 
-static void gro_pull_from_frag0(struct sk_buff *skb, int grow)
+static bool gro_pull_from_frag0(struct sk_buff *skb, unsigned int hlen)
 {
 	struct skb_shared_info *pinfo = skb_shinfo(skb);
+	int grow = hlen - skb_headlen(skb);
+
+	if (grow <= 0)
+		return true;
+
+	/* frag0 can only be used if no pull happened. */
+	if (unlikely(!NAPI_GRO_CB(skb)->frag0_len))
+		return pskb_may_pull(skb, hlen);
 
 	BUG_ON(skb->end - skb->tail < grow);
 
@@ -5997,6 +6005,7 @@ static void gro_pull_from_frag0(struct sk_buff *skb, int grow)
 		memmove(pinfo->frags, pinfo->frags + 1,
 			--pinfo->nr_frags * sizeof(pinfo->frags[0]));
 	}
+	return true;
 }
 
 static void gro_flush_oldest(struct napi_struct *napi, struct list_head *head)
@@ -6032,7 +6041,6 @@ static enum gro_result dev_gro_receive(struct napi_struct *napi, struct sk_buff 
 	struct sk_buff *pp = NULL;
 	enum gro_result ret;
 	int same_flow;
-	int grow;
 
 	if (netif_elide_gro(skb->dev))
 		goto normal;
@@ -6101,6 +6109,10 @@ static enum gro_result dev_gro_receive(struct napi_struct *napi, struct sk_buff 
 	if (NAPI_GRO_CB(skb)->flush)
 		goto normal;
 
+	/* A held packet must have its headers in the linear part. */
+	if (unlikely(!gro_pull_from_frag0(skb, skb_gro_offset(skb))))
+		goto normal;
+
 	if (unlikely(napi->gro_hash[hash].count >= MAX_GRO_SKBS)) {
 		gro_flush_oldest(napi, gro_head);
 	} else {
@@ -6112,11 +6124,6 @@ static enum gro_result dev_gro_receive(struct napi_struct *napi, struct sk_buff 
 	skb_shinfo(skb)->gso_size = skb_gro_len(skb);
 	list_add(&skb->list, gro_head);
 	ret = GRO_HELD;
-
-pull:
-	grow = skb_gro_offset(skb) - skb_headlen(skb);
-	if (grow > 0)
-		gro_pull_from_frag0(skb, grow);
 ok:
 	if (napi->gro_hash[hash].count) {
 		if (!test_bit(hash, &napi->gro_bitmask))
@@ -6129,7 +6136,8 @@ ok:
 
 normal:
 	ret = GRO_NORMAL;
-	goto pull;
+	gro_pull_from_frag0(skb, skb_gro_offset(skb));
+	goto ok;
 }
 
 struct packet_offload *gro_find_receive_by_type(__be16 type)
