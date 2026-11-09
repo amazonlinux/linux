@@ -117,7 +117,6 @@ struct efa_mr {
 			struct ib_umem *umem;
 			struct efa_mr_interconnect_info ic_info;
 			struct efa_p2pmem *p2pmem;
-			u64 p2p_ticket;
 		};
 	};
 };
