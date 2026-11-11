@@ -997,7 +997,14 @@ lock_and_cleanup_extent(struct btrfs_inode *inode, struct page **pages,
 			unlock_page(pages[i]);
 			put_page(pages[i]);
 		}
-		btrfs_start_ordered_extent(ordered, 1);
+		/*
+		 * Waiting for the ordered extent blocks uninterruptibly, which
+		 * a nowait caller must not do.  Leave it alone and let the
+		 * caller retry where blocking is acceptable, like
+		 * btrfs_try_lock_ordered_range() does.
+		 */
+		if (!nowait)
+			btrfs_start_ordered_extent(ordered, 1);
 		btrfs_put_ordered_extent(ordered);
 		return -EAGAIN;
 	}
