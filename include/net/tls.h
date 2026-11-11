@@ -153,6 +153,7 @@ struct tls_sw_context_rx {
 	u8 control;
 	u8 async_capable:1;
 	u8 decrypted:1;
+	u8 empty_run;
 	atomic_t decrypt_pending;
 };
 
