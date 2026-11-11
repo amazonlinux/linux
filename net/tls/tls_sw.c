@@ -1397,7 +1397,11 @@ static struct sk_buff *tls_wait_data(struct sock *sk, struct sk_psock *psock,
 			return NULL;
 		}
 
-		if (!skb_queue_empty(&sk->sk_receive_queue)) {
+		/* As in tls_sw_advance_skb(), leave the next record unparsed
+		 * once the strparser has been stopped. sock_error() above
+		 * clears sk_err, so a later call would not see the abort.
+		 */
+		if (!ctx->strp.stopped && !skb_queue_empty(&sk->sk_receive_queue)) {
 			__strp_unpause(&ctx->strp);
 			if (ctx->recv_pkt)
 				return ctx->recv_pkt;
@@ -1414,6 +1418,7 @@ static struct sk_buff *tls_wait_data(struct sock *sk, struct sk_psock *psock,
 			return NULL;
 		}
 
+		ctx->empty_run = 0;
 		add_wait_queue(sk_sleep(sk), &wait);
 		sk_set_bit(SOCKWQ_ASYNC_WAITDATA, sk);
 		sk_wait_event(sk, &timeo,
@@ -1680,6 +1685,20 @@ static int decrypt_skb_update(struct sock *sk, struct sk_buff *skb,
 		tls_advance_record_sn(sk, prot, &tls_ctx->rx);
 		ctx->decrypted = 1;
 		ctx->saved_data_ready(sk);
+
+		/* A peer may send empty data records, e.g. as cover traffic, but
+		 * a burst of them traps the reader in the kernel. Treat more than
+		 * 128 in a row, without the reader sleeping or returning to the
+		 * caller in between, as a protocol violation. Stop the strparser
+		 * before the next record gets parsed, so the reader finds the
+		 * error in tls_wait_data().
+		 */
+		if (rxm->full_len || ctx->control != TLS_RECORD_TYPE_DATA)
+			ctx->empty_run = 0;
+		else if (unlikely(++ctx->empty_run > 128)) {
+			strp_stop(&ctx->strp);
+			tls_err_abort(sk, -EBADMSG);
+		}
 	} else {
 		*zc = false;
 	}
@@ -1715,7 +1734,14 @@ static bool tls_sw_advance_skb(struct sock *sk, struct sk_buff *skb,
 
 	/* Finished with message */
 	ctx->recv_pkt = NULL;
-	__strp_unpause(&ctx->strp);
+	/* Do not parse the next record once the strparser has been stopped,
+	 * e.g. by the empty record burst abort in decrypt_skb_update().
+	 * strp_stop() only keeps strp_data_ready() and do_strp_work() from
+	 * running, __strp_unpause() would still queue the next record and
+	 * hide the error from tls_wait_data().
+	 */
+	if (!ctx->strp.stopped)
+		__strp_unpause(&ctx->strp);
 
 	return true;
 }
@@ -1862,6 +1888,7 @@ int tls_sw_recvmsg(struct sock *sk,
 	psock = sk_psock_get(sk);
 	lock_sock(sk);
 	bpf_strp_enabled = sk_psock_strp_enabled(psock);
+	ctx->empty_run = 0;
 
 	/* Process pending decrypted records. It must be non-zero-copy */
 	err = process_rx_list(ctx, msg, &control, &cmsg, 0, len, false,
@@ -1920,9 +1947,11 @@ int tls_sw_recvmsg(struct sock *sk,
 		    !bpf_strp_enabled)
 			zc = true;
 
-		/* Do not use async mode if record is non-data */
+		/* Do not use async mode if record is non-data or empty,
+		 * recv_end would report an error after empty records as EOF.
+		 */
 		if (ctx->control == TLS_RECORD_TYPE_DATA && !bpf_strp_enabled)
-			async_capable = ctx->async_capable;
+			async_capable = ctx->async_capable && to_decrypt;
 		else
 			async_capable = false;
 
@@ -1967,7 +1996,10 @@ int tls_sw_recvmsg(struct sock *sk,
 			}
 		}
 
-		if (async)
+		/* Consume empty records, even when peeking, so that
+		 * they cannot pile up on rx_list.
+		 */
+		if (async && chunk)
 			goto pick_next_record;
 
 		if (!zc) {
@@ -1979,7 +2011,12 @@ int tls_sw_recvmsg(struct sock *sk,
 					if (err == __SK_DROP)
 						consume_skb(skb);
 					ctx->recv_pkt = NULL;
-					__strp_unpause(&ctx->strp);
+					/* As in tls_sw_advance_skb(), leave the
+					 * next record unparsed once the
+					 * strparser has been stopped.
+					 */
+					if (!ctx->strp.stopped)
+						__strp_unpause(&ctx->strp);
 					continue;
 				}
 			}
@@ -2010,7 +2047,7 @@ pick_next_record:
 		len -= chunk;
 
 		/* For async or peek case, queue the current skb */
-		if (async || is_peek || retain_skb) {
+		if ((async || is_peek || retain_skb) && chunk) {
 			skb_queue_tail(&ctx->rx_list, skb);
 			skb = NULL;
 		}
@@ -2079,6 +2116,7 @@ ssize_t tls_sw_splice_read(struct socket *sock,  loff_t *ppos,
 	bool zc = false;
 
 	lock_sock(sk);
+	ctx->empty_run = 0;
 
 	timeo = sock_rcvtimeo(sk, flags & SPLICE_F_NONBLOCK);
 
