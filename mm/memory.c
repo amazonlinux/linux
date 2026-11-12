@@ -861,7 +861,8 @@ copy_present_page(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma
 
 /*
  * Copy one pte.  Returns 0 if succeeded, or -EAGAIN if one preallocated page
- * is required to copy this pte.
+ * is required to copy this pte.  Returns -ENOMEM if the page refcount is too
+ * high and the PTE of a VM_MIXEDMAP mapping cannot be skipped.
  */
 static inline int
 copy_present_pte(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
@@ -881,6 +882,17 @@ copy_present_pte(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
 					   addr, rss, prealloc, pte, page);
 		if (retval <= 0)
 			return retval;
+
+		if (!PageAnon(page) && unlikely(page_ref_count_over_limit(page))) {
+			/*
+			 * VM_MIXEDMAP may contain pages inserted by a driver at mmap
+			 * time, with no fault handler to restore a missing PTE.
+			 */
+			if (dst_vma->vm_flags & VM_MIXEDMAP)
+				return -ENOMEM;
+			/* Leave the PTE absent so the page is faulted in again. */
+			return 0;
+		}
 
 		get_page(page);
 		page_dup_rmap(page, false);
@@ -992,8 +1004,9 @@ again:
 		/*
 		 * If we need a pre-allocated page for this pte, drop the
 		 * locks, allocate, and try again.
+		 * Other errors abort the copy after releasing the page table locks.
 		 */
-		if (unlikely(ret == -EAGAIN))
+		if (unlikely(ret))
 			break;
 		if (unlikely(prealloc)) {
 			/*
@@ -1021,6 +1034,8 @@ again:
 			goto out;
 		}
 		entry.val = 0;
+	} else if (ret == -ENOMEM) {
+		goto out;
 	} else if (ret) {
 		WARN_ON_ONCE(ret != -EAGAIN);
 		prealloc = page_copy_prealloc(src_mm, src_vma, addr);
@@ -1673,6 +1688,8 @@ static int insert_page_into_pte_locked(struct mm_struct *mm, pte_t *pte,
 	if (!pte_none(*pte))
 		return -EBUSY;
 	/* Ok, finally just insert the thing.. */
+	if (unlikely(page_ref_count_over_limit(page)))
+		return -EOVERFLOW;
 	get_page(page);
 	inc_mm_counter_fast(mm, mm_counter_file(page));
 	page_add_file_rmap(page, false);
@@ -3854,6 +3871,9 @@ static vm_fault_t do_set_pmd(struct vm_fault *vmf, struct page *page)
 	if (compound_order(page) != HPAGE_PMD_ORDER)
 		return ret;
 
+	if (unlikely(page_ref_count_over_limit(page)))
+		return VM_FAULT_SIGBUS;
+
 	/*
 	 * Archs like ppc64 need additonal space to store information
 	 * related to pte entry. Use the preallocated table for that.
@@ -3954,6 +3974,8 @@ vm_fault_t alloc_set_pte(struct vm_fault *vmf, struct page *page)
 		page_add_new_anon_rmap(page, vma, vmf->address, false);
 		lru_cache_add_inactive_or_unevictable(page, vma);
 	} else {
+		if (unlikely(page_ref_count_over_limit(page)))
+			return VM_FAULT_SIGBUS;
 		inc_mm_counter_fast(vma->vm_mm, mm_counter_file(page));
 		page_add_file_rmap(page, false);
 	}

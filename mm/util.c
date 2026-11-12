@@ -1119,3 +1119,29 @@ void vma_close(struct vm_area_struct *vma)
 		vma->vm_ops = &dummy_vm_ops;
 	}
 }
+
+bool page_ref_count_over_limit_slowpath(struct page *head,
+		unsigned int ref_count)
+{
+	if (ref_count >= PAGE_REF_COUNT_ADMIN_LIMIT)
+		goto over_limit;
+	/* Background threads must not consume admin reserves. */
+	if (current->flags & PF_KTHREAD)
+		goto over_limit;
+	/* Neither must interrupt contexts on behalf of the interrupted task. */
+	if (!in_task())
+		goto over_limit;
+	/* Capability checks are not safe with IRQs disabled. */
+	if (irqs_disabled())
+		goto over_limit;
+	/* Use the task's credentials, which filesystem overrides cannot change. */
+	if (has_capability_noaudit(current, CAP_SYS_RESOURCE))
+		return false;
+
+over_limit:
+	pr_warn_ratelimited("page:%p refcount:%d mapcount:%d mapping:%p index:%#lx reached refcount limit\n",
+			    head, (int)ref_count, page_mapcount(head),
+			    page_mapping(head), head->index);
+	return true;
+}
+EXPORT_SYMBOL_GPL(page_ref_count_over_limit_slowpath);

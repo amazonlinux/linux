@@ -2956,6 +2956,8 @@ void filemap_map_pages(struct vm_fault *vmf,
 			goto next;
 		if (!page_cache_get_speculative(head))
 			goto next;
+		if (unlikely(page_ref_count_over_limit(head)))
+			goto skip;
 
 		/* Has the page moved or been split? */
 		if (unlikely(head != xas_reload(&xas)))

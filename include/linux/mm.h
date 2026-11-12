@@ -1162,6 +1162,39 @@ static inline bool is_pci_p2pdma_page(const struct page *page)
 		page->pgmap->type == MEMORY_DEVICE_PCI_P2PDMA;
 }
 
+/* Leave separate reserves for administrators and concurrent reference gains. */
+#define PAGE_REF_COUNT_LIMIT		(INT_MAX - (1U << 26))
+#define PAGE_REF_COUNT_ADMIN_LIMIT	(INT_MAX - (1U << 25))
+
+bool page_ref_count_over_limit_slowpath(struct page *head,
+		unsigned int ref_count);
+
+/**
+ * page_ref_count_over_limit - Check whether to refuse more page references.
+ * @page: The page (any subpage of a compound page).
+ *
+ * Check before adding page table mappings to pagecache pages (!hugetlb),
+ * either before acquiring references or afterwards with rollback if the
+ * operation is refused.
+ *
+ * Checking other pages does no harm.
+ *
+ * This check is an approximation; we leave some headroom such that concurrent
+ * increments, batches, temporary references, or other bounded refcount
+ * consumers are not a problem.
+ *
+ * Return: True if the caller should refuse the operation, false otherwise.
+ */
+static inline bool page_ref_count_over_limit(struct page *page)
+{
+	struct page *head = compound_head(page);
+	const unsigned int ref_count = page_ref_count(head);
+
+	if (likely(ref_count < PAGE_REF_COUNT_LIMIT))
+		return false;
+	return page_ref_count_over_limit_slowpath(head, ref_count);
+}
+
 /* 127: arbitrary random number, small enough to assemble well */
 #define page_ref_zero_or_close_to_overflow(page) \
 	((unsigned int) page_ref_count(page) + 127u <= 127u)
