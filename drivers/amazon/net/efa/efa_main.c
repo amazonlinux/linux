@@ -34,7 +34,7 @@ static const struct pci_device_id efa_pci_tbl[] = {
 
 #define DRV_MODULE_VER_MAJOR           3
 #define DRV_MODULE_VER_MINOR           4
-#define DRV_MODULE_VER_SUBMINOR        0
+#define DRV_MODULE_VER_SUBMINOR        1
 
 #ifndef DRV_MODULE_VERSION
 #define DRV_MODULE_VERSION \
@@ -828,13 +828,13 @@ static int __init efa_init(void)
 
 	pr_info("%s\n", version);
 
+	efa_p2p_init();
+
 	err = pci_register_driver(&efa_pci_driver);
 	if (err) {
 		pr_err("Couldn't register efa driver\n");
 		return err;
 	}
-
-	efa_p2p_init();
 
 	return 0;
 }
