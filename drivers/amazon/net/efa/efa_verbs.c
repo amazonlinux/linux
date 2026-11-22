@@ -2215,22 +2215,20 @@ skip_umem_pg_sz:
 	mr->ic_info.recv_ic_id_valid = result.ic_info.recv_ic_id_valid;
 	mr->ic_info.rdma_read_ic_id_valid = result.ic_info.rdma_read_ic_id_valid;
 	mr->ic_info.rdma_recv_ic_id_valid = result.ic_info.rdma_recv_ic_id_valid;
-	if (mr->p2pmem) {
-		mr->p2pmem->lkey = result.l_key;
-		mr->p2pmem->needs_dereg = true;
-	}
+	if (mr->p2pmem)
+		efa_p2p_commit_done(mr->p2pmem->ticket, result.l_key);
 	ibdev_dbg(&dev->ibdev, "Registered mr[%d]\n", mr->ibmr.lkey);
 
 	return 0;
 }
 
-static struct efa_p2pmem *efa_p2p_get_and_validate(struct efa_dev *dev, struct efa_mr *mr,
-						   u64 start, u64 length, u64 virt_addr)
+static struct efa_p2pmem *efa_p2p_get_and_validate(struct efa_dev *dev, u64 start,
+						   u64 length, u64 virt_addr)
 {
 	struct efa_p2pmem *p2pmem;
 	unsigned int pg_sz;
 
-	p2pmem = efa_p2p_get(dev, mr, start, length);
+	p2pmem = efa_p2p_get(dev, start, length);
 	if (!p2pmem)
 		return NULL;
 
@@ -2270,7 +2268,7 @@ struct ib_mr *efa_reg_mr(struct ib_pd *ibpd, u64 start, u64 length,
 
 	mr->umem = ib_umem_get(ibpd->device, start, length, access_flags);
 	if (IS_ERR(mr->umem)) {
-		mr->p2pmem = efa_p2p_get_and_validate(dev, mr, start, length, virt_addr);
+		mr->p2pmem = efa_p2p_get_and_validate(dev, start, length, virt_addr);
 		if (mr->p2pmem) {
 			/* Avoid referencing an error-pointer later on */
 			mr->umem = NULL;
@@ -2496,7 +2494,7 @@ int efa_dereg_mr(struct ib_mr *ibmr, struct ib_udata *udata)
 	ibdev_dbg(&dev->ibdev, "Deregister mr[%d]\n", ibmr->lkey);
 
 	if (mr_type == IB_MR_TYPE_USER && mr->p2pmem) {
-		err = efa_p2p_put(mr->p2p_ticket, false);
+		err = efa_p2p_put(mr->p2pmem->ticket, false);
 		if (err)
 			return err;
 
