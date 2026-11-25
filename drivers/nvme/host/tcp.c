@@ -1539,6 +1539,9 @@ static int nvme_tcp_alloc_queue(struct nvme_ctrl *nctrl,
 		goto err_destroy_mutex;
 	}
 
+	queue->sock->sk->sk_net_refcnt = 1;
+	get_net(sock_net(queue->sock->sk));
+	sock_inuse_add(sock_net(queue->sock->sk), 1);
 	nvme_tcp_reclassify_socket(queue->sock);
 
 	/* Single syn retry */
