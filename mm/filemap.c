@@ -3428,6 +3428,8 @@ static struct folio *next_uptodate_page(struct folio *folio,
 			continue;
 		if (!folio_try_get_rcu(folio))
 			continue;
+		if (unlikely(folio_ref_count_over_limit(folio)))
+			goto skip;
 		/* Has the page moved or been split? */
 		if (unlikely(folio != xas_reload(xas)))
 			goto skip;

@@ -943,6 +943,8 @@ copy_present_page(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma
 /*
  * Copy one pte.  Returns 0 if succeeded, or -EAGAIN if one preallocated page
  * is required to copy this pte.
+ * Returns -ENOMEM if the file folio refcount is too high and the PTE must
+ * not be copied.
  */
 static inline int
 copy_present_pte(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
@@ -971,6 +973,17 @@ copy_present_pte(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
 		}
 		rss[mm_counter(page)]++;
 	} else if (page) {
+		if (unlikely(folio_ref_count_over_limit(page_folio(page)))) {
+			/*
+			 * VM_MIXEDMAP may contain pages inserted by a driver at mmap
+			 * time, with no fault handler to restore a missing PTE.
+			 */
+			if (dst_vma->vm_flags & VM_MIXEDMAP)
+				return -ENOMEM;
+			/* Preserve uffd-wp protection when faulting the page back in. */
+			pte_install_uffd_wp_if_needed(dst_vma, addr, dst_pte, pte);
+			return 0;
+		}
 		get_page(page);
 		page_dup_file_rmap(page, false);
 		rss[mm_counter(page)]++;
@@ -1093,8 +1106,9 @@ again:
 		/*
 		 * If we need a pre-allocated page for this pte, drop the
 		 * locks, allocate, and try again.
+		 * Other errors abort the copy after releasing the page table locks.
 		 */
-		if (unlikely(ret == -EAGAIN))
+		if (unlikely(ret < 0))
 			break;
 		if (unlikely(prealloc)) {
 			/*
@@ -1123,7 +1137,7 @@ again:
 			goto out;
 		}
 		entry.val = 0;
-	} else if (ret == -EBUSY) {
+	} else if (ret == -EBUSY || ret == -ENOMEM) {
 		goto out;
 	} else if (ret ==  -EAGAIN) {
 		prealloc = page_copy_prealloc(src_mm, src_vma, addr);
@@ -1862,6 +1876,8 @@ static int insert_page_into_pte_locked(struct vm_area_struct *vma, pte_t *pte,
 	if (!pte_none(*pte))
 		return -EBUSY;
 	/* Ok, finally just insert the thing.. */
+	if (unlikely(folio_ref_count_over_limit(page_folio(page))))
+		return -EOVERFLOW;
 	get_page(page);
 	inc_mm_counter_fast(vma->vm_mm, mm_counter_file(page));
 	page_add_file_rmap(page, vma, false);
@@ -4353,6 +4369,9 @@ vm_fault_t do_set_pmd(struct vm_fault *vmf, struct page *page)
 	if (unlikely(PageHasHWPoisoned(page)))
 		return ret;
 
+	if (unlikely(folio_ref_count_over_limit(page_folio(page))))
+		return VM_FAULT_SIGBUS;
+
 	/*
 	 * Archs like ppc64 need additional space to store information
 	 * related to pte entry. Use the preallocated table for that.
@@ -4401,6 +4420,10 @@ vm_fault_t do_set_pmd(struct vm_fault *vmf, struct page *page)
 }
 #endif
 
+/*
+ * For file mappings, the caller must check folio_ref_count_over_limit()
+ * before installing PTEs.
+ */
 void do_set_pte(struct vm_fault *vmf, struct page *page, unsigned long addr)
 {
 	struct vm_area_struct *vma = vmf->vma;
@@ -4503,6 +4526,10 @@ vm_fault_t finish_fault(struct vm_fault *vmf)
 
 	/* Re-check under ptl */
 	if (likely(!vmf_pte_changed(vmf))) {
+		if (page == vmf->page && unlikely(folio_ref_count_over_limit(page_folio(page)))) {
+			ret = VM_FAULT_SIGBUS;
+			goto unlock;
+		}
 		do_set_pte(vmf, page, vmf->address);
 
 		/* no need to invalidate: a not-present page won't be cached */
@@ -4514,6 +4541,7 @@ vm_fault_t finish_fault(struct vm_fault *vmf)
 		ret = VM_FAULT_NOPAGE;
 	}
 
+unlock:
 	pte_unmap_unlock(vmf->pte, vmf->ptl);
 	return ret;
 }
