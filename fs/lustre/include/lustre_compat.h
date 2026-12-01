@@ -43,7 +43,7 @@
 #include <linux/blkdev.h>
 #include <linux/slab.h>
 #include <linux/security.h>
-#include <linux/pagevec.h>
+#include <libcfs/linux/linux-folio-batch.h>
 #include <linux/workqueue.h>
 #include <libcfs/linux/linux-fs.h>
 #include <libcfs/linux/folio.h>
@@ -55,17 +55,6 @@
 #else
 #define ll_vfs_symlink(dir, dentry, mnt, path, mode) \
                        vfs_symlink(dir, dentry, path)
-#endif
-
-#ifdef HAVE_BVEC_ITER
-#define bio_idx(bio)			(bio->bi_iter.bi_idx)
-#define bio_set_sector(bio, sector)	(bio->bi_iter.bi_sector = sector)
-#define bvl_to_page(bvl)		(bvl->bv_page)
-#else
-#define bio_idx(bio)			(bio->bi_idx)
-#define bio_set_sector(bio, sector)	(bio->bi_sector = sector)
-#define bio_sectors(bio)		((bio)->bi_size >> 9)
-#define bvl_to_page(bvl)		(bvl->bv_page)
 #endif
 
 #ifdef HAVE_BVEC_ITER
