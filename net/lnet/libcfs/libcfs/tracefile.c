@@ -996,9 +996,10 @@ static int tracefiled(void *arg)
 		filp = NULL;
 		down_read(&cfs_tracefile_sem);
 		if (cfs_tracefile[0] != 0) {
-			filp = filp_open(cfs_tracefile,
-					 O_CREAT | O_RDWR | O_LARGEFILE,
-					 0600);
+			scoped_with_init_fs()
+				filp = filp_open(cfs_tracefile,
+						 O_CREAT | O_RDWR | O_LARGEFILE,
+						 0600);
 			if (IS_ERR(filp)) {
 				rc = PTR_ERR(filp);
 				filp = NULL;

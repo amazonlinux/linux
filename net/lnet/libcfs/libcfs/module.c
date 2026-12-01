@@ -819,7 +819,7 @@ static int __init libcfs_init(void)
 		goto cleanup_debug;
 	}
 
-	cfs_rehash_wq = alloc_workqueue("cfs_rh", WQ_SYSFS, 4);
+	cfs_rehash_wq = alloc_workqueue("cfs_rh", WQ_SYSFS | WQ_PERCPU, 4);
 	if (!cfs_rehash_wq) {
 		rc = -ENOMEM;
 		CERROR("libcfs: failed to start rehash workqueue: rc = %d\n",
