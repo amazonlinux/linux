@@ -218,6 +218,10 @@ static inline void *cfs_kallsyms_lookup_name(const char *name)
 }
 #endif
 
+#ifndef HAVE_WQ_PERCPU
+#define WQ_PERCPU	0
+#endif
+
 #ifndef HAVE_STRSCPY
 #define strscpy(s1, s2, sz)    strlcpy((s1), (s2), (sz))
 #endif
