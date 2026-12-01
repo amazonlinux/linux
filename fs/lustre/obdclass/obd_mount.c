@@ -1205,8 +1205,11 @@ static bool lmd_find_delimiter(char *buf, char **endh)
 	if (!buf)
 		return false;
 try_again:
-	if (*c == ',' || *c == ':')
+	if (*c == ',' || *c == ':') {
+		if (endh)
+			*endh = c;
 		return true;
+	}
 
 	pos = strcspn(c, "[:,]");
 	if (!pos)
@@ -1438,6 +1441,8 @@ int lustre_parse_monolithic(struct fs_context *fc, void *lmd2_data)
 			} else {
 				length = strlen(s1);
 			}
+			if (length < 6)
+				goto invalid;
 			length -= 6;
 			params_length = strlen(lmd->lmd_params);
 			if (params_length + length + 1 >= LMD_PARAMS_MAXLEN)
