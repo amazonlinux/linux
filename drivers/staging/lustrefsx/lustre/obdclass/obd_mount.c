@@ -790,8 +790,7 @@ int server_name2fsname(const char *svname, char *fsname, const char **endptr)
 		return -EINVAL;
 
 	if (fsname != NULL) {
-		strncpy(fsname, svname, dash - svname);
-		fsname[dash - svname] = '\0';
+		strscpy(fsname, svname, dash - svname + 1);
 	}
 
 	if (endptr != NULL)
@@ -1206,8 +1205,11 @@ static bool lmd_find_delimiter(char *buf, char **endh)
 	if (!buf)
 		return false;
 try_again:
-	if (*c == ',' || *c == ':')
+	if (*c == ',' || *c == ':') {
+		if (endh)
+			*endh = c;
 		return true;
+	}
 
 	pos = strcspn(c, "[:,]");
 	if (!pos)
@@ -1439,6 +1441,8 @@ int lustre_parse_monolithic(struct fs_context *fc, void *lmd2_data)
 			} else {
 				length = strlen(s1);
 			}
+			if (length < 6)
+				goto invalid;
 			length -= 6;
 			params_length = strlen(lmd->lmd_params);
 			if (params_length + length + 1 >= LMD_PARAMS_MAXLEN)
@@ -1555,7 +1559,7 @@ int lustre_parse_monolithic(struct fs_context *fc, void *lmd2_data)
 	OBD_ALLOC(lmd->lmd_dev, strlen(devname) + 1);
 	if (!lmd->lmd_dev)
 		RETURN(-ENOMEM);
-	strncpy(lmd->lmd_dev, devname, strlen(devname)+1);
+	strscpy(lmd->lmd_dev, devname, strlen(devname) + 1);
 
 	/* Save mount options */
 	s1 = options + strlen(options) - 1;
@@ -1568,7 +1572,7 @@ int lustre_parse_monolithic(struct fs_context *fc, void *lmd2_data)
 		OBD_ALLOC(lmd->lmd_opts, strlen(options) + 1);
 		if (!lmd->lmd_opts)
 			RETURN(-ENOMEM);
-		strncpy(lmd->lmd_opts, options, strlen(options)+1);
+		strscpy(lmd->lmd_opts, options, strlen(options) + 1);
 	}
 
 	lmd_print(lmd);

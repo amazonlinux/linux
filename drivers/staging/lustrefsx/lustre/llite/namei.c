@@ -47,7 +47,8 @@
 #include "llite_internal.h"
 
 #ifndef HAVE_USER_NAMESPACE_ARG
-#define ll_create_nd(ns, dir, de, mode, ex)	ll_create_nd(dir, de, mode, ex)
+#define ll_create_nd(ns, dir, de, mode)		\
+	ll_create_nd(dir, de, mode, bool excl)
 #define ll_mknod(ns, dir, dch, mode, rd)	ll_mknod(dir, dch, mode, rd)
 #ifdef HAVE_IOPS_RENAME_WITH_FLAGS
 #define ll_rename(ns, src, sdc, tgt, tdc, fl)	ll_rename(src, sdc, tgt, tdc, fl)
@@ -55,6 +56,12 @@
 #define ll_rename(ns, src, sdc, tgt, tdc)	ll_rename(src, sdc, tgt, tdc)
 #endif /* HAVE_IOPS_RENAME_WITH_FLAGS */
 #define ll_symlink(nd, dir, dch, old)		ll_symlink(dir, dch, old)
+#endif
+
+/* Linux commit v7.2-rc1-9-gb2f1e6301efa removed the excl argument */
+#if defined(HAVE_USER_NAMESPACE_ARG) && !defined(HAVE_IOPS_CREATE_NO_EXCL)
+#define ll_create_nd(ns, dir, de, mode)		\
+	ll_create_nd(ns, dir, de, mode, bool excl)
 #endif
 
 static int ll_create_it(struct inode *dir, struct dentry *dentry,
@@ -126,7 +133,7 @@ struct inode *ll_iget(struct super_block *sb, ino_t hash,
 	if (inode == NULL)
 		RETURN(ERR_PTR(-ENOMEM));
 
-	if (inode_state_read(inode) & I_NEW) {
+	if (inode_state_read_once(inode) & I_NEW) {
 		rc = ll_read_inode2(inode, md);
 		if (rc == 0 && S_ISREG(inode->i_mode) &&
 		    ll_i2info(inode)->lli_clob == NULL)
@@ -150,7 +157,7 @@ struct inode *ll_iget(struct super_block *sb, ino_t hash,
 	} else if (is_bad_inode(inode)) {
 		iput(inode);
 		inode = ERR_PTR(-ESTALE);
-	} else if (!(inode_state_read(inode) & (I_FREEING | I_CLEAR))) {
+	} else if (!(inode_state_read_once(inode) & (I_FREEING | I_CLEAR))) {
 		rc = ll_update_inode(inode, md);
 		CDEBUG(D_VFSTRACE, "got inode: "DFID"(%p): rc = %d\n",
 		       PFID(&md->body->mbo_fid1), inode, rc);
@@ -255,7 +262,7 @@ static void ll_lock_cancel_bits(struct ldlm_lock *lock, __u64 to_cancel)
 		if (lock->l_resource->lr_lvb_inode)
 			LDLM_DEBUG(lock,
 				   "can't take inode for the lock (%sevicted)",
-				   inode_state_read(
+				   inode_state_read_once(
 					lock->l_resource->lr_lvb_inode) &
 				   I_FREEING ? "" : "not ");
 		RETURN_EXIT;
@@ -2021,16 +2028,15 @@ static int ll_mknod(struct mnt_idmap *map, struct inode *dir,
  * Plain create. Intent create is handled in atomic_open.
  */
 static int ll_create_nd(struct mnt_idmap *map, struct inode *dir,
-			struct dentry *dentry, umode_t mode, bool want_excl)
+			struct dentry *dentry, umode_t mode)
 {
 	ktime_t kstart = ktime_get();
 	int rc;
 
 	CFS_FAIL_TIMEOUT(OBD_FAIL_LLITE_CREATE_FILE_PAUSE, cfs_fail_val);
 
-	CDEBUG(D_VFSTRACE,
-	       "VFS Op:name=%pd, dir="DFID"(%p), flags=%u, excl=%d\n",
-	       dentry, PFID(ll_inode2fid(dir)), dir, mode, want_excl);
+	CDEBUG(D_VFSTRACE, "VFS Op:name=%pd, dir="DFID"(%p), flags=%u\n",
+	       dentry, PFID(ll_inode2fid(dir)), dir, mode);
 
 	/* Using mknod(2) to create a regular file is designed to not recognize
 	 * volatile file name, so we use ll_mknod() here. */
