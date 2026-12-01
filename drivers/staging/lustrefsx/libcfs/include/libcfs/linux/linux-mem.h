@@ -144,11 +144,17 @@ static inline bool mmap_write_trylock(struct mm_struct *mm)
 #define __ll_vmalloc(size, flags) __vmalloc(size, flags, PAGE_KERNEL)
 #endif
 
+#ifdef HAVE_KVFREE_ATOMIC_EXPORTED
+#define libcfs_vfree_atomic(addr)	kvfree_atomic(addr)
+static inline void init_libcfs_vfree_atomic(void) {}
+static inline void exit_libcfs_vfree_atomic(void) {}
+#else
 void init_libcfs_vfree_atomic(void);
 void exit_libcfs_vfree_atomic(void);
 
 /* atomic-context safe vfree */
 void libcfs_vfree_atomic(const void *addr);
+#endif
 
 #ifndef HAVE_KFREE_SENSITIVE
 #define kfree_sensitive(x)      kzfree(x)

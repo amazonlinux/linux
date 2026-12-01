@@ -97,7 +97,7 @@
 #include <linux/radix-tree.h>
 #include <linux/spinlock.h>
 #include <linux/wait.h>
-#include <linux/pagevec.h>
+#include <libcfs/linux/linux-folio-batch.h>
 #include <libcfs/linux/linux-misc.h>
 #include <lustre_dlm.h>
 #include <lustre_compat.h>
