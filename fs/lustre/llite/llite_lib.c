@@ -1398,15 +1398,13 @@ int ll_fill_super(struct super_block *sb)
 	if (len > LUSTRE_MAXFSNAME) {
 		if (unlikely(len >= MAX_STRING_SIZE))
 			len = MAX_STRING_SIZE - 1;
-		strncpy(name, profilenm, len);
-		name[len] = '\0';
+		strscpy(name, profilenm, len + 1);
 		err = -ENAMETOOLONG;
 		CERROR("%s: fsname longer than %u characters: rc = %d\n",
 		       name, LUSTRE_MAXFSNAME, err);
 		GOTO(out_free_cfg, err);
 	}
-	strncpy(sbi->ll_fsname, profilenm, len);
-	sbi->ll_fsname[len] = '\0';
+	strscpy(sbi->ll_fsname, profilenm, len + 1);
 
 	/* Mount info */
 	snprintf(name, sizeof(name), "%.*s-%016lx", len,
@@ -1602,7 +1600,7 @@ struct inode *ll_inode_from_resource_lock(struct ldlm_lock *lock)
 			inode = igrab(lock->l_resource->lr_lvb_inode);
 		} else {
 			inode = lock->l_resource->lr_lvb_inode;
-			LDLM_DEBUG_LIMIT(inode_state_read(inode) &
+			LDLM_DEBUG_LIMIT(inode_state_read_once(inode) &
 					 I_FREEING ?  D_INFO : D_WARNING, lock,
 					 "lr_lvb_inode %p is bogus: magic %08x",
 					 lock->l_resource->lr_lvb_inode,
@@ -1648,7 +1646,7 @@ static struct inode *ll_iget_anon_dir(struct super_block *sb,
 	}
 
 	lli = ll_i2info(inode);
-	if (inode_state_read(inode) & I_NEW) {
+	if (inode_state_read_once(inode) & I_NEW) {
 		inode->i_mode = (inode->i_mode & ~S_IFMT) |
 				(body->mbo_mode & S_IFMT);
 		LASSERTF(S_ISDIR(inode->i_mode), "Not slave inode "DFID"\n",
@@ -2787,8 +2785,9 @@ int ll_update_inode(struct inode *inode, struct lustre_md *md)
 	if (body->mbo_valid & OBD_MD_FLMTIME) {
 		if (body->mbo_mtime > inode_get_mtime_sec(inode)) {
 			CDEBUG(D_INODE,
-			       "setting ino %lu mtime from %lld to %llu\n",
-			       inode->i_ino, (s64) inode_get_mtime_sec(inode),
+			       "setting ino %llu mtime from %lld to %llu\n",
+			       (u64)inode->i_ino,
+			       (s64)inode_get_mtime_sec(inode),
 			       body->mbo_mtime);
 			inode_set_mtime(inode, body->mbo_mtime, 0);
 		}
@@ -2976,7 +2975,7 @@ void ll_truncate_inode_pages_final(struct inode *inode)
 			 "see https://jira.whamcloud.com/browse/LU-118\n",
 			 ll_i2sbi(inode)->ll_fsname,
 			 PFID(ll_inode2fid(inode)), inode, nrpages,
-			 (unsigned long)inode_state_read(inode),
+			 (unsigned long)inode_state_read_once(inode),
 			 ll_i2info(inode)->lli_flags);
 #ifdef HAVE_XARRAY_SUPPORT
 		rcu_read_lock();
@@ -3197,8 +3196,8 @@ void ll_umount_begin(struct super_block *sb)
 	int cnt;
 	ENTRY;
 
-	CDEBUG(D_VFSTRACE, "VFS Op: superblock %p count %d active %d\n", sb,
-	       sb->s_count, atomic_read(&sb->s_active));
+	CDEBUG(D_VFSTRACE, "VFS Op: superblock %p active %d\n", sb,
+	       atomic_read(&sb->s_active));
 
 	obd = class_exp2obd(sbi->ll_md_exp);
 	if (obd == NULL) {
