@@ -3127,8 +3127,7 @@ lnet_fill_ni_info(struct lnet_ni *ni, struct lnet_ioctl_config_ni *cfg_ni,
 		return;
 
 	if (ni->ni_interface != NULL) {
-		strncpy(cfg_ni->lic_ni_intf,
-			ni->ni_interface,
+		strscpy(cfg_ni->lic_ni_intf, ni->ni_interface,
 			sizeof(cfg_ni->lic_ni_intf));
 	}
 
@@ -3202,8 +3201,7 @@ lnet_fill_ni_info_legacy(struct lnet_ni *ni,
 	if (!ni->ni_interface)
 		return;
 
-	strncpy(net_config->ni_interface,
-		ni->ni_interface,
+	strscpy(net_config->ni_interface, ni->ni_interface,
 		sizeof(net_config->ni_interface));
 
 	config->cfg_nid = lnet_nid_to_nid4(&ni->ni_nid);

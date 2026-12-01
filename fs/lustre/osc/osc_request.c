@@ -1991,8 +1991,10 @@ static void dump_all_bulk_pages(struct obdo *oa, __u32 page_count,
 		 pga[page_count-1]->bp_off + pga[page_count-1]->bp_count - 1,
 		 client_cksum, server_cksum);
 	CWARN("dumping checksum data to %s\n", dbgcksum_file_name);
-	filp = filp_open(dbgcksum_file_name,
-			 O_CREAT | O_EXCL | O_WRONLY | O_LARGEFILE, 0600);
+	scoped_with_init_fs()
+		filp = filp_open(dbgcksum_file_name,
+				 O_CREAT | O_EXCL | O_WRONLY | O_LARGEFILE,
+				 0600);
 	if (IS_ERR(filp)) {
 		rc = PTR_ERR(filp);
 		if (rc == -EEXIST)
@@ -2335,7 +2337,8 @@ static int osc_brw_fini_request(struct ptlrpc_request *req, int rc)
 		int idx;
 
 		if (!llcrypt_has_encryption_key(inode)) {
-			CDEBUG(D_SEC, "no enc key for ino %lu\n", inode->i_ino);
+			CDEBUG(D_SEC, "no enc key for ino %llu\n",
+			       (u64)inode->i_ino);
 			GOTO(out, rc);
 		}
 		for (idx = 0; idx < aa->aa_page_count; idx++) {
