@@ -128,8 +128,7 @@ static ssize_t qos_prio_free_store(struct kobject *kobj,
 	if (count >= sizeof(buf))
 		return -ERANGE;
 
-	strncpy(buf, buffer, sizeof(buf));
-	buf[sizeof(buf) - 1] = '\0';
+	strscpy(buf, buffer, sizeof(buf));
 	tmp = strchr(buf, '%');
 	if (tmp)
 		*tmp = '\0';
@@ -177,8 +176,7 @@ static ssize_t qos_threshold_rr_store(struct kobject *kobj,
 	if (count >= sizeof(buf))
 		return -ERANGE;
 
-	strncpy(buf, buffer, sizeof(buf));
-	buf[sizeof(buf) - 1] = '\0';
+	strscpy(buf, buffer, sizeof(buf));
 	tmp = strchr(buf, '%');
 	if (tmp)
 		*tmp = '\0';
