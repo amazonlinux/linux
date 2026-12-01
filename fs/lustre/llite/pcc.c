@@ -746,7 +746,7 @@ pcc_dataset_add(struct pcc_super *super, struct pcc_cmd *cmd)
 		OBD_FREE_PTR(dataset);
 		return rc;
 	}
-	strncpy(dataset->pccd_pathname, pathname, PATH_MAX);
+	strscpy(dataset->pccd_pathname, pathname, PATH_MAX);
 	dataset->pccd_rwid = cmd->u.pccc_add.pccc_rwid;
 	dataset->pccd_roid = cmd->u.pccc_add.pccc_roid;
 	dataset->pccd_flags = cmd->u.pccc_add.pccc_flags;

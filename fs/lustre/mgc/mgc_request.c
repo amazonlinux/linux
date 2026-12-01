@@ -279,8 +279,6 @@ static struct config_llog_data *config_recover_log_add(struct obd_device *obd,
 	 * where only clients are notified if one of DNE server restarts.
 	 */
 	LASSERT(strlen(fsname) < sizeof(logname) / 2);
-	strncpy(logname, fsname, sizeof(logname));
-
 	LASSERT(is_server ? lcfg.cfg_instance == 0 : lcfg.cfg_instance != 0);
 	if (is_server)
 		lcfg.cfg_instance = ll_get_cfg_instance(sb);
@@ -1547,8 +1545,8 @@ static int mgc_apply_recover_logs(struct obd_device *mgc,
 
 				if (prim_nid_len > UUID_MAX)
 					goto fail;
-				strncpy(server_uuid.uuid, primary_nid,
-					prim_nid_len);
+				strscpy(server_uuid.uuid, primary_nid,
+					sizeof(server_uuid.uuid));
 
 				CDEBUG(D_INFO, "Adding a connection for %s\n",
 				       primary_nid);

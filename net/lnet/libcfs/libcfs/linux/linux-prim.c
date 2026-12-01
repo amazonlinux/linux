@@ -160,6 +160,7 @@ static void xarray_node_ctor(void *arg)
  * minimum changes needed to work on older kernels too.
  */
 
+#ifndef HAVE_KVFREE_ATOMIC_EXPORTED
 #ifndef llist_for_each_safe
 #define llist_for_each_safe(pos, n, node)                       \
 	for ((pos) = (node); (pos) && ((n) = (pos)->next, true); (pos) = (n))
@@ -177,7 +178,7 @@ static void free_work(struct work_struct *w)
 	struct llist_node *t, *llnode;
 
 	llist_for_each_safe(llnode, t, llist_del_all(&p->list))
-		vfree((void *)llnode);
+		kvfree((void *)llnode);
 }
 
 void libcfs_vfree_atomic(const void *addr)
@@ -204,6 +205,7 @@ void __init init_libcfs_vfree_atomic(void)
 		INIT_WORK(&p->wq, free_work);
 	}
 }
+#endif /* !HAVE_KVFREE_ATOMIC_EXPORTED */
 
 void __init cfs_arch_init(void)
 {

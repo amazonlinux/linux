@@ -1917,8 +1917,10 @@ static void dump_all_bulk_pages(struct obdo *oa, int count,
 		 local_nb[count-1].lnb_file_offset +
 		 local_nb[count-1].lnb_len - 1, client_cksum, server_cksum);
 	CWARN("dumping checksum data to %s\n", dbgcksum_file_name);
-	filp = filp_open(dbgcksum_file_name,
-			 O_CREAT | O_EXCL | O_WRONLY | O_LARGEFILE, 0600);
+	scoped_with_init_fs()
+		filp = filp_open(dbgcksum_file_name,
+				 O_CREAT | O_EXCL | O_WRONLY | O_LARGEFILE,
+				 0600);
 	if (IS_ERR(filp)) {
 		rc = PTR_ERR(filp);
 		if (rc == -EEXIST)
