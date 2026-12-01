@@ -158,9 +158,6 @@
 /* kernel hash_64() is broken */
 #undef HAVE_BROKEN_HASH_64
 
-/* kernel has struct bvec_iter */
-#undef HAVE_BVEC_ITER
-
 /* if bvec_iter_all exists for multi-page bvec iternation */
 #undef HAVE_BVEC_ITER_ALL
 
@@ -590,6 +587,9 @@
 /* 'in_dev_for_each_ifa_rtnl' is defined */
 #undef HAVE_IN_DEV_FOR_EACH_IFA_RTNL
 
+/* inode_operations.create() has no excl arg */
+#undef HAVE_IOPS_CREATE_NO_EXCL
+
 /* inode_operations.mkdir() returns dentry */
 #undef HAVE_IOPS_MKDIR_RETURNS_DENTRY
 
@@ -761,6 +761,9 @@
 
 /* 'ktime_to_timespec64' is available */
 #undef HAVE_KTIME_TO_TIMESPEC64
+
+/* 'kvfree_atomic()' is exported */
+#undef HAVE_KVFREE_ATOMIC_EXPORTED
 
 /* lbug_with_loc is in objtool global_noreturns array */
 #undef HAVE_LBUG_WITH_LOC_IN_OBJTOOL
@@ -1051,11 +1054,17 @@
 /* linux/sched header directory exist */
 #undef HAVE_SCHED_HEADERS
 
+/* 'scoped_with_init_fs()' is available */
+#undef HAVE_SCOPED_WITH_INIT_FS
+
 /* security_dentry_init_security needs lsm_context */
 #undef HAVE_SECURITY_DENTRY_INIT_SECURTY_WITH_CTX
 
 /* security_dentry_init_security() returns xattr name */
 #undef HAVE_SECURITY_DENTRY_INIT_WITH_XATTR_NAME_ARG
+
+/* security_inode_listsecurity() updates buffer and remaining size */
+#undef HAVE_SECURITY_INODE_LISTSECURITY_PTR_ARGS
 
 /* security_release_secctx has 1 arg. */
 #undef HAVE_SEC_RELEASE_SECCTX_1ARG
@@ -1291,6 +1300,9 @@
 
 /* 'wait_woken, is available' */
 #undef HAVE_WAIT_WOKEN
+
+/* WQ_PERCPU is available */
+#undef HAVE_WQ_PERCPU
 
 /* write_begin() takes folio */
 #undef HAVE_WRITE_BEGIN_FOLIO
@@ -1530,6 +1542,9 @@
 
 /* inode_state_read() does not exist, provide one */
 #undef inode_state_read
+
+/* inode_state_read_once() does not exist, provide one */
+#undef inode_state_read_once
 
 /* 'iov_iter()' provides iov */
 #undef iter_iov
