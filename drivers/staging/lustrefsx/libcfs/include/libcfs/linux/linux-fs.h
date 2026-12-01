@@ -37,6 +37,7 @@
 #define __LIBCFS_LINUX_CFS_FS_H__
 
 #include <linux/fs.h>
+#include <linux/fs_struct.h>
 #include <linux/stat.h>
 #include <linux/mount.h>
 #include <linux/backing-dev.h>
@@ -83,5 +84,14 @@ static inline void mapping_clear_exiting(struct address_space *mapping)
 	clear_bit(AS_EXITING, &mapping->flags);
 #endif
 }
+
+/*
+ * Linux 7.3 starts kthreads in an empty nullfs root, so path lookups from
+ * kthread context must switch to init's filesystem state. Older kernels
+ * gave kthreads init's root already.
+ */
+#ifndef HAVE_SCOPED_WITH_INIT_FS
+#define scoped_with_init_fs()
+#endif
 
 #endif

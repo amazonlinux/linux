@@ -44,6 +44,7 @@
 #include <linux/utsname.h>
 #include <linux/kallsyms.h>
 #include <linux/delay.h>
+#include <libcfs/linux/linux-fs.h>
 #ifdef HAVE_PANIC_NOTIFIER_H
 #include <linux/panic_notifier.h>
 #endif
@@ -412,7 +413,8 @@ static void libcfs_debug_dumplog_internal(void *arg)
 			 "%s.%lld.%ld", libcfs_debug_file_path,
 			 (s64)current_time, (uintptr_t)arg);
 		pr_alert("LustreError: dumping log to %s\n", debug_file_name);
-		cfs_tracefile_dump_all_pages(debug_file_name);
+		scoped_with_init_fs()
+			cfs_tracefile_dump_all_pages(debug_file_name);
 		libcfs_run_debug_log_upcall(debug_file_name);
 	}
 }
