@@ -441,6 +441,7 @@ static int do_timerfd_settime(int ufd, int flags,
 {
 	struct fd f;
 	struct timerfd_ctx *ctx;
+	struct file *file;
 	int ret;
 
 	if ((flags & ~TFD_SETTIME_FLAGS) ||
@@ -450,7 +451,12 @@ static int do_timerfd_settime(int ufd, int flags,
 	ret = timerfd_fget(ufd, &f);
 	if (ret)
 		return ret;
-	ctx = f.file->private_data;
+	file = verify_file(f.file, &timerfd_fops);
+	if (!file) {
+		fdput(f);
+		return -EINVAL;
+	}
+	ctx = file->private_data;
 
 	if (isalarm(ctx) && !capable(CAP_WAKE_ALARM)) {
 		fdput(f);
@@ -511,10 +517,16 @@ static int do_timerfd_gettime(int ufd, struct itimerspec64 *t)
 {
 	struct fd f;
 	struct timerfd_ctx *ctx;
+	struct file *file;
 	int ret = timerfd_fget(ufd, &f);
 	if (ret)
 		return ret;
-	ctx = f.file->private_data;
+	file = verify_file(f.file, &timerfd_fops);
+	if (!file) {
+		fdput(f);
+		return -EINVAL;
+	}
+	ctx = file->private_data;
 
 	spin_lock_irq(&ctx->wqh.lock);
 	if (ctx->expired && ctx->tintv) {

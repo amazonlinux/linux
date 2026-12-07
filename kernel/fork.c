@@ -1713,7 +1713,8 @@ static inline void rcu_copy_process(struct task_struct *p)
 
 struct pid *pidfd_pid(const struct file *file)
 {
-	if (file->f_op == &pidfd_fops)
+	file = verify_file(file, &pidfd_fops);
+	if (file)
 		return file->private_data;
 
 	return ERR_PTR(-EBADF);
