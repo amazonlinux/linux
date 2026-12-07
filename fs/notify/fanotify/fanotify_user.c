@@ -1599,6 +1599,7 @@ static int do_fanotify_mark(int fanotify_fd, unsigned int flags, __u64 mask,
 	struct inode *inode = NULL;
 	struct vfsmount *mnt = NULL;
 	struct fsnotify_group *group;
+	struct file *file;
 	struct fd f;
 	struct path path;
 	__kernel_fsid_t __fsid, *fsid = NULL;
@@ -1674,9 +1675,10 @@ static int do_fanotify_mark(int fanotify_fd, unsigned int flags, __u64 mask,
 
 	/* verify that this is indeed an fanotify instance */
 	ret = -EINVAL;
-	if (unlikely(f.file->f_op != &fanotify_fops))
+	file = verify_file(f.file, &fanotify_fops);
+	if (unlikely(!file))
 		goto fput_and_out;
-	group = f.file->private_data;
+	group = file->private_data;
 
 	/*
 	 * An unprivileged user is not allowed to setup mount nor filesystem
