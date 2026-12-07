@@ -452,11 +452,13 @@ static int sock_map_fd(struct socket *sock, int flags)
 
 struct socket *sock_from_file(struct file *file, int *err)
 {
-	if (file->f_op == &socket_file_ops)
-		return file->private_data;	/* set in sock_map_fd */
+	struct socket *sock;
 
-	*err = -ENOTSOCK;
-	return NULL;
+	sock = ternary_nospec_eq(file->f_op, &socket_file_ops,
+			file->private_data, NULL);
+	if (!sock)
+		*err = -ENOTSOCK;
+	return sock;
 }
 EXPORT_SYMBOL(sock_from_file);
 
