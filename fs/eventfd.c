@@ -354,17 +354,18 @@ static const struct file_operations eventfd_fops = {
  */
 struct file *eventfd_fget(int fd)
 {
-	struct file *file;
+	struct file *file, *verified;
 
 	file = fget(fd);
 	if (!file)
 		return ERR_PTR(-EBADF);
-	if (file->f_op != &eventfd_fops) {
+	verified = verify_file(file, &eventfd_fops);
+	if (!verified) {
 		fput(file);
 		return ERR_PTR(-EINVAL);
 	}
 
-	return file;
+	return verified;
 }
 EXPORT_SYMBOL_GPL(eventfd_fget);
 
@@ -402,7 +403,8 @@ struct eventfd_ctx *eventfd_ctx_fileget(struct file *file)
 {
 	struct eventfd_ctx *ctx;
 
-	if (file->f_op != &eventfd_fops)
+	file = verify_file(file, &eventfd_fops);
+	if (!file)
 		return ERR_PTR(-EINVAL);
 
 	ctx = file->private_data;
