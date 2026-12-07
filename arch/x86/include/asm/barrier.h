@@ -48,6 +48,34 @@ static inline unsigned long array_index_mask_nospec(unsigned long index,
 /* Override the default implementation from linux/nospec.h. */
 #define array_index_mask_nospec array_index_mask_nospec
 
+#ifdef CONFIG_X86_CMOV
+/* See ternary_nospec() */
+static __always_inline unsigned long __ternary_nospec(unsigned long cond,
+		unsigned long a, unsigned long b)
+{
+	asm("test %[cond],%[cond]\n\t"
+	    "cmovne %[a],%[b]"
+	    : [b] "+r" (b)
+	    : [cond] "r" (cond), [a] ASM_INPUT_RM (a)
+	    : "cc");
+	return b;
+}
+#define __ternary_nospec __ternary_nospec
+
+/* See ternary_nospec_eq() */
+static __always_inline unsigned long __ternary_nospec_eq(unsigned long x,
+		unsigned long y, unsigned long eq, unsigned long ne)
+{
+	asm("cmp %[y],%[x]\n\t"
+	    "cmove %[eq],%[ne]"
+	    : [ne] "+r" (ne)
+	    : [x] "r" (x), [y] "re" (y), [eq] ASM_INPUT_RM (eq)
+	    : "cc");
+	return ne;
+}
+#define __ternary_nospec_eq __ternary_nospec_eq
+#endif
+
 /* Prevent speculative execution past this barrier. */
 #define barrier_nospec() alternative("", "lfence", X86_FEATURE_LFENCE_RDTSC)
 
