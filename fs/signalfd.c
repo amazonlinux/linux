@@ -304,12 +304,15 @@ static int do_signalfd4(int ufd, sigset_t *mask, int flags)
 
 		fd_install(ufd, file);
 	} else {
+		struct file *file;
+
 		CLASS(fd, f)(ufd);
 		if (fd_empty(f))
 			return -EBADF;
-		ctx = fd_file(f)->private_data;
-		if (fd_file(f)->f_op != &signalfd_fops)
+		file = verify_file(fd_file(f), &signalfd_fops);
+		if (!file)
 			return -EINVAL;
+		ctx = file->private_data;
 		spin_lock_irq(&current->sighand->siglock);
 		ctx->sigmask = *mask;
 		spin_unlock_irq(&current->sighand->siglock);
