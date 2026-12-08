@@ -23,6 +23,22 @@
  *
  */
 
+/*
+ * In FIPS mode HKDF is approved only with HMAC over SHA-2 or SHA-3 as the PRF.
+ */
+static bool hkdf_prf_allowed(struct crypto_shash *hmac_tfm)
+{
+	static const char * const fips_prfs[] = {
+		"hmac(sha224)", "hmac(sha256)", "hmac(sha384)", "hmac(sha512)",
+		"hmac(sha3-224)", "hmac(sha3-256)", "hmac(sha3-384)",
+		"hmac(sha3-512)",
+	};
+
+	return !fips_enabled ||
+	       match_string(fips_prfs, ARRAY_SIZE(fips_prfs),
+			    crypto_shash_alg_name(hmac_tfm)) >= 0;
+}
+
 /**
  * hkdf_extract - HKDF-Extract (RFC 5869 section 2.2)
  * @hmac_tfm: an HMAC transform using the hash function desired for HKDF.  The
@@ -47,6 +63,9 @@ int hkdf_extract(struct crypto_shash *hmac_tfm, const u8 *ikm,
 		 u8 *prk)
 {
 	int err;
+
+	if (!hkdf_prf_allowed(hmac_tfm))
+		return -EINVAL;
 
 	err = crypto_shash_setkey(hmac_tfm, salt, saltlen);
 	if (!err)
@@ -82,6 +101,9 @@ int hkdf_expand(struct crypto_shash *hmac_tfm,
 	const u8 *prev = NULL;
 	u8 counter = 1;
 	u8 tmp[HASH_MAX_DIGESTSIZE] = {};
+
+	if (!hkdf_prf_allowed(hmac_tfm))
+		return -EINVAL;
 
 	if (WARN_ON(okmlen > 255 * hashlen))
 		return -EINVAL;
