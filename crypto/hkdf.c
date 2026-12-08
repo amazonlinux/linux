@@ -579,19 +579,25 @@ static int __init crypto_hkdf_module_init(void)
 	for (i = 0; i < ARRAY_SIZE(hkdf_sha256_tv); i++) {
 		ret = hkdf_test("hmac(sha256)", &hkdf_sha256_tv[i]);
 		if (ret)
-			return ret;
+			goto out;
 	}
 	for (i = 0; i < ARRAY_SIZE(hkdf_sha384_tv); i++) {
 		ret = hkdf_test("hmac(sha384)", &hkdf_sha384_tv[i]);
 		if (ret)
-			return ret;
+			goto out;
 	}
 	for (i = 0; i < ARRAY_SIZE(hkdf_sha512_tv); i++) {
 		ret = hkdf_test("hmac(sha512)", &hkdf_sha512_tv[i]);
 		if (ret)
-			return ret;
+			goto out;
 	}
-	return 0;
+out:
+	if (fips_enabled) {
+		if (ret)
+			panic("alg: self-tests for HKDF failed (rc=%d)\n", ret);
+		pr_info("alg: self-tests for HKDF passed\n");
+	}
+	return ret;
 }
 
 static void __exit crypto_hkdf_module_exit(void) {}
