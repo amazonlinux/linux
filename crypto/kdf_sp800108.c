@@ -12,6 +12,15 @@
 #include <crypto/internal/kdf_selftest.h>
 
 /*
+ * SP800-108 defines the KDF over a keyed PRF.  In FIPS mode accept HMAC only:
+ * an unkeyed hash, which KEYCTL_DH_COMPUTE passes in, is not an approved PRF.
+ */
+static bool crypto_kdf108_prf_allowed(struct crypto_shash *kmd)
+{
+	return !fips_enabled || strstarts(crypto_shash_alg_name(kmd), "hmac(");
+}
+
+/*
  * SP800-108 CTR KDF implementation
  */
 int crypto_kdf108_ctr_generate(struct crypto_shash *kmd,
@@ -24,6 +33,9 @@ int crypto_kdf108_ctr_generate(struct crypto_shash *kmd,
 	unsigned int i;
 	int err = 0;
 	u8 *dst_orig = dst;
+
+	if (!crypto_kdf108_prf_allowed(kmd))
+		return -EINVAL;
 
 	desc->tfm = kmd;
 
@@ -79,6 +91,9 @@ int crypto_kdf108_setkey(struct crypto_shash *kmd,
 			 const u8 *ikm, size_t ikmlen)
 {
 	unsigned int ds = crypto_shash_digestsize(kmd);
+
+	if (!crypto_kdf108_prf_allowed(kmd))
+		return -EINVAL;
 
 	/* SP800-108 does not support IKM */
 	if (ikm || ikmlen)
