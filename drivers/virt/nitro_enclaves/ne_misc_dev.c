@@ -340,14 +340,16 @@ void __init ne_cma_reserve(void)
 		return;
 
 	/*
-	 * The hypervisor UEFI installs the AWSNitroEnclaves configuration
-	 * table only when the Nitro Enclaves PCI device is attached. A
-	 * legacy BIOS boot has no EFI tables, so the table is absent even on
-	 * an enclave-capable parent. Reserve the pool requested by mempool=
-	 * in either case.
+	 * Skip CMA reservation when this parent VM was not launched
+	 * enclave-capable.  The hypervisor UEFI installs the AWSNitroEnclaves
+	 * configuration table only when the Nitro Enclaves PCI device is
+	 * attached, which the substrate VMM does only for enclave-capable
+	 * launches.  Non-enclave parents pay no CMA cost.
 	 */
-	if (efi.aws_nitro_enclaves == EFI_INVALID_TABLE_ADDR)
-		pr_info("nitro_enclaves: AWSNitroEnclaves EFI table absent, reserving CMA anyway\n");
+	if (efi.aws_nitro_enclaves == EFI_INVALID_TABLE_ADDR) {
+		pr_info("nitro_enclaves: AWSNitroEnclaves EFI table absent, skipping CMA reservation\n");
+		return;
+	}
 
 	/*
 	 * Split the available CMA slots evenly across the layout entries so a
