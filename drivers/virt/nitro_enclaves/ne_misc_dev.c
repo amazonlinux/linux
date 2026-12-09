@@ -2962,10 +2962,14 @@ static int ne_set_vring_kick(struct ne_enclave *ne_enclave,
  *                than the VMA".
  * @require_contiguous:
  *                If true, verify all pinned pages are physically contiguous.
- * @write:        Pass false to pin read-only. A write pin demands a writable
- *                VMA (FOLL_WRITE) that is also MAP_SHARED (this driver's own
- *                rule, below), so a read-only pin lets userspace back the
- *                region PROT_READ or MAP_PRIVATE.
+ * @write:        Pass false when the kernel and the parent do not write
+ *                through this pin. Honoured only for the driver's own NE-CMA
+ *                backing: any other accepted backing is pinned for write
+ *                regardless, because the pinned pages are handed to the
+ *                hypervisor and the device, which write them for the lifetime
+ *                of the slot. A write pin demands a writable VMA (FOLL_WRITE)
+ *                that is also MAP_SHARED (this driver's own rule, below); a
+ *                read-only NE-CMA pin takes PROT_READ and MAP_PRIVATE.
  * @out_pages:    On success, returns a kvmalloc'd array of pinned pages. The
  *                caller owns the array and must unpin+kvfree it on release.
  * @out_nr_pages: Number of pages in @out_pages.
@@ -2994,6 +2998,7 @@ static int ne_pin_user_range_longterm(struct ne_enclave *ne_enclave,
 	unsigned long i;
 	long gup_rc;
 	bool is_ne_cma = false;
+	bool pin_write;
 	int rc;
 
 	if (out_contig_priv)
@@ -3037,6 +3042,21 @@ static int ne_pin_user_range_longterm(struct ne_enclave *ne_enclave,
 		rc = -NE_ERR_MEM_NOT_HUGE_PAGE;
 		goto err_unlock;
 	}
+	is_ne_cma = (require_vm_ops && vma->vm_ops == require_vm_ops);
+	/*
+	 * Pin for write whenever the backing is not the driver's own NE-CMA
+	 * mapping, whatever the caller's own write intent: the pinned pages
+	 * are handed to the hypervisor and the device, which write them for
+	 * the lifetime of the slot (info-page TOC, vq-info mirror, vCPU-time
+	 * counters, serial ring), so a pin of user-provided backing must
+	 * prove the caller may write the object. A read-only pin of hugetlb
+	 * backing would let the caller hand out pages it can only read, such
+	 * as a mapping of a write-sealed or read-only file, for the host to
+	 * overwrite. NE-CMA pages are allocated by this driver, so there is
+	 * no user write permission to enforce and the caller's intent stands:
+	 * a PROT_READ NE-CMA mapping keeps working.
+	 */
+	pin_write = write || !is_ne_cma;
 	/*
 	 * Require MAP_SHARED for a write pin. GUP itself asks only for
 	 * VM_WRITE; this is the driver's rule, so do not drop it as redundant.
@@ -3046,15 +3066,15 @@ static int ne_pin_user_range_longterm(struct ne_enclave *ne_enclave,
 	 * hugetlb does not COW here, but donating a mapping whose pages a later
 	 * fork() can substitute has no purpose, so refuse both rather than
 	 * carry a rule that holds for one backing and not the other. A
-	 * read-only pin never COWs, so the info page keeps taking either.
+	 * read-only pin, possible only for NE-CMA backing, never COWs, so the
+	 * NE-CMA info page keeps taking either.
 	 */
-	if (write && !(vma->vm_flags & VM_SHARED)) {
+	if (pin_write && !(vma->vm_flags & VM_SHARED)) {
 		dev_err_ratelimited(ne_misc_dev.this_device,
 				    "Range must be MAP_SHARED for a write pin\n");
 		rc = -EINVAL;
 		goto err_unlock;
 	}
-	is_ne_cma = (require_vm_ops && vma->vm_ops == require_vm_ops);
 	/*
 	 * For the NE driver's own CMA mapping, capture the contig vma priv
 	 * and take a local kref while @mmap_read_lock is held so the priv
@@ -3078,11 +3098,12 @@ static int ne_pin_user_range_longterm(struct ne_enclave *ne_enclave,
 	 * while the enclave exists. FOLL_LONGTERM triggers CMA page
 	 * isolation which can deadlock on the CMA mutex.
 	 *
-	 * FOLL_WRITE only when pinning for write, so a read-only pin
+	 * FOLL_WRITE only when pinning for write (the caller's intent, or
+	 * forced above for non-NE-CMA backing), so a read-only NE-CMA pin
 	 * accepts a PROT_READ VMA.
 	 */
 	gup_rc = pin_user_pages(uaddr, nr_pages,
-				(write ? FOLL_WRITE : 0) |
+				(pin_write ? FOLL_WRITE : 0) |
 				(is_ne_cma ? 0 : FOLL_LONGTERM),
 				pages);
 	mmap_read_unlock(mm);
@@ -4912,11 +4933,14 @@ static long ne_enclave_ioctl(struct file *file, unsigned int cmd, unsigned long 
 		 * guest leaking them back to the page allocator), pins with
 		 * FOLL_LONGTERM, and verifies physical contiguity.
 		 *
-		 * Pin read-only: the kernel only reads the info page (vCPU-time
-		 * counters, the SLOT_ADD_DEVICE vq-info mirror) and the enclave
-		 * producer writes it through its own share of the page, not
-		 * this pin. This lets userspace back it with a PROT_READ
-		 * mapping, which FOLL_WRITE would reject with -EFAULT.
+		 * write=false: the kernel only reads the info page (vCPU-time
+		 * counters, the SLOT_ADD_DEVICE vq-info mirror). The pin
+		 * helper honours that only for the driver's own NE-CMA
+		 * backing, which may therefore be mapped PROT_READ; a hugetlb
+		 * info page is pinned with FOLL_WRITE regardless, because the
+		 * hypervisor and the device write the page until SLOT_FREE,
+		 * so user-provided backing must come from a mapping the
+		 * caller may write (PROT_WRITE and MAP_SHARED).
 		 */
 		rc = ne_pin_user_range_longterm(ne_enclave,
 						info_page.userspace_addr,
