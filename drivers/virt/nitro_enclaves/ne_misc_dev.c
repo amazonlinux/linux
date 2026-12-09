@@ -2152,9 +2152,22 @@ static int ne_set_user_memory_region_ioctl(struct ne_enclave *ne_enclave,
 			rc = -EFAULT;
 			goto free_mem_region;
 		}
+		/*
+		 * Require MAP_SHARED, as ne_pin_user_range_longterm() does
+		 * for a write pin. In a private mapping the CMA pages are
+		 * write protected, so the FOLL_WRITE fault below would copy
+		 * them and pin the anon copies instead.
+		 */
+		if (!(vma->vm_flags & VM_SHARED)) {
+			dev_err_ratelimited(ne_misc_dev.this_device,
+					    "Contig region must be MAP_SHARED for a write pin\n");
+			mmap_read_unlock(mm);
+			rc = -EINVAL;
+			goto free_mem_region;
+		}
 		gup_rc = get_user_pages(mem_region.userspace_addr,
 					total_base_pages,
-					FOLL_GET,
+					FOLL_GET | FOLL_WRITE,
 					ne_mem_region->pages);
 		mmap_read_unlock(mm);
 		if (gup_rc < 0 || (unsigned long)gup_rc != total_base_pages) {
@@ -2225,6 +2238,13 @@ static int ne_set_user_memory_region_ioctl(struct ne_enclave *ne_enclave,
 			rc = -EFAULT;
 			goto free_mem_region;
 		}
+		/*
+		 * No MAP_SHARED check, unlike the contig path and
+		 * ne_pin_user_range_longterm(): hugetlb pages belong to the
+		 * caller, so no copy can replace a driver page, and nitro-cli
+		 * and samples/nitro_enclaves donate MAP_PRIVATE hugetlb memory.
+		 */
+
 		do {
 			i = ne_mem_region->nr_pages;
 
