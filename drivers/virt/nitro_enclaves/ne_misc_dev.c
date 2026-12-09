@@ -2237,7 +2237,7 @@ static int ne_set_user_memory_region_ioctl(struct ne_enclave *ne_enclave,
 
 			gup_rc = get_user_pages(
 				mem_region.userspace_addr + memory_size, 1,
-				FOLL_GET, ne_mem_region->pages + i);
+				FOLL_GET | FOLL_WRITE, ne_mem_region->pages + i);
 
 			if (gup_rc < 0) {
 				rc = (int)gup_rc;
