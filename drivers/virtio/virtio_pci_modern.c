@@ -769,6 +769,25 @@ static const struct virtio_map_ops vp_dmb_map_ops = {
 	.max_mapping_size = vp_dmb_max_mapping_size,
 };
 
+static void vp_dmb_kvfree(void *p)
+{
+	kvfree(p);
+}
+
+/*
+ * DMB bookkeeping: CPU addresses and slot bits that the device never
+ * sees, so they need not be physically contiguous. devres frees them at
+ * unbind.
+ */
+static void *vp_dmb_kvcalloc(struct device *dev, size_t n, size_t size)
+{
+	void *p = kvcalloc(n, size, GFP_KERNEL);
+
+	if (p && devm_add_action_or_reset(dev, vp_dmb_kvfree, p))
+		return NULL;
+	return p;
+}
+
 /* virtio config->finalize_features() implementation */
 static int vp_finalize_features(struct virtio_device *vdev)
 {
@@ -816,9 +835,11 @@ static int vp_finalize_features(struct virtio_device *vdev)
 			vp_dev->dmb_mem = NULL;
 			return -EINVAL;
 		}
-		vp_dev->dmb_bitmap = devm_bitmap_zalloc(&vdev->dev, vp_dev->dmb_nslots, GFP_KERNEL);
+		vp_dev->dmb_bitmap = vp_dmb_kvcalloc(&vdev->dev, BITS_TO_LONGS(vp_dev->dmb_nslots),
+						     sizeof(unsigned long));
 		vp_dev->dmb_hint = devm_alloc_percpu(&vdev->dev, unsigned int);
-		vp_dev->dmb_orig = devm_kcalloc(&vdev->dev, vp_dev->dmb_nslots, sizeof(*vp_dev->dmb_orig), GFP_KERNEL);
+		vp_dev->dmb_orig = vp_dmb_kvcalloc(&vdev->dev, vp_dev->dmb_nslots,
+						   sizeof(*vp_dev->dmb_orig));
 
 		if (!vp_dev->dmb_bitmap || !vp_dev->dmb_hint || !vp_dev->dmb_orig) {
 			/*
