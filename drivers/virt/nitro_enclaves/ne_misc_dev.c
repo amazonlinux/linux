@@ -89,6 +89,15 @@
 #define NE_MEMPOOL_MAX_REGIONS 16
 #endif
 
+/*
+ * A slot donation allocates NE_SYSTEM_RAM_DONATE_SPAN from a single region
+ * (ne_system_ram_donate_one). Never make a region smaller than that. This
+ * holds when the region is one physical range, which it is for regions
+ * this small; an area assembled from several ranges serves no allocation
+ * larger than its largest range.
+ */
+#define NE_CMA_MIN_REGION_BYTES NE_SYSTEM_RAM_DONATE_SPAN
+
 struct ne_mempool_entry {
 	unsigned long size_mb;
 	unsigned long subtract_mb;
@@ -367,6 +376,9 @@ void __init ne_cma_reserve(void)
 		total = ALIGN_DOWN(total, CMA_MIN_ALIGNMENT_BYTES);
 		if (!total)
 			continue;
+		/* Small pools get fewer, wider regions. */
+		nr_regions = clamp_t(int, total / NE_CMA_MIN_REGION_BYTES,
+				     1, nr_regions);
 		per_region = ALIGN_DOWN(total / nr_regions,
 					CMA_MIN_ALIGNMENT_BYTES);
 		if (per_region < CMA_MIN_ALIGNMENT_BYTES)
