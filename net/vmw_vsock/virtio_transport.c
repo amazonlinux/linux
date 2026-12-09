@@ -71,6 +71,11 @@ struct virtio_vsock {
 	struct work_struct rx_work;
 	struct work_struct event_work;
 
+	/* Re-arms rx_work after a refill left the RX virtqueue with no
+	 * buffer posted, a state no device completion can get us out of.
+	 */
+	struct delayed_work rx_retry_work;
+
 	/* The following fields are protected by tx_lock.  vqs[VSOCK_VQ_TX]
 	 * must be accessed with tx_lock held.
 	 */
@@ -539,18 +544,49 @@ static void virtio_vsock_rx_fill(struct virtio_vsock *vsock)
 
 static void virtio_vsock_rx_refill(struct virtio_vsock *vsock, bool force)
 {
+	struct virtqueue *vq = vsock->vqs[VSOCK_VQ_RX];
 	bool below_watermark = vsock->rx_buf_nr < vsock->rx_buf_max_nr / 2;
+	bool empty = virtqueue_get_vring_size(vq) == vq->num_free;
+	bool fill = force || below_watermark || empty;
+	bool dmb_fill = false;
 
 #if IS_ENABLED(CONFIG_VIRTIO_DMB_ZEROCOPY)
-	if (vsock->dmb_active && vsock->rx_zc_max > 0) {
-		virtio_vsock_rx_fill_bounce(vsock);
-		if (force || below_watermark)
-			virtio_vsock_rx_fill_dmb(vsock);
-		return;
-	}
+	dmb_fill = vsock->dmb_active && vsock->rx_zc_max > 0;
 #endif
-	if (force || below_watermark)
+	if (dmb_fill) {
+		virtio_vsock_rx_fill_bounce(vsock);
+		if (fill)
+			virtio_vsock_rx_fill_dmb(vsock);
+	} else if (fill) {
 		virtio_vsock_rx_fill(vsock);
+	}
+
+	/*
+	 * Every post above can fail, and leaving the RX virtqueue with
+	 * nothing posted is not slow but terminal: the device has no buffer
+	 * to complete, so virtio_vsock_rx_done() never fires, rx_work is
+	 * never queued, and this function never runs again.  Re-arm from a
+	 * timer so a later refill can take the resource the failing one
+	 * could not get.  An empty queue forces the fills above, because
+	 * the watermark cannot be trusted to ask for one: with
+	 * rx_buf_max_nr <= 1 it is false even when nothing is posted.
+	 */
+	if (virtqueue_get_vring_size(vq) == vq->num_free)
+		queue_delayed_work(virtio_vsock_workqueue,
+				   &vsock->rx_retry_work, msecs_to_jiffies(10));
+}
+
+/* Arms rx_work after an empty-queue refill; see virtio_vsock_rx_refill(). */
+static void virtio_transport_rx_retry_work(struct work_struct *work)
+{
+	struct virtio_vsock *vsock = container_of(to_delayed_work(work),
+						  struct virtio_vsock,
+						  rx_retry_work);
+
+	mutex_lock(&vsock->rx_lock);
+	if (vsock->rx_run)
+		queue_work(virtio_vsock_workqueue, &vsock->rx_work);
+	mutex_unlock(&vsock->rx_lock);
 }
 
 static void virtio_transport_tx_work(struct work_struct *work)
@@ -1181,6 +1217,8 @@ static int virtio_vsock_probe(struct virtio_device *vdev)
 	mutex_init(&vsock->event_lock);
 	skb_queue_head_init(&vsock->send_pkt_queue);
 	INIT_WORK(&vsock->rx_work, virtio_transport_rx_work);
+	INIT_DELAYED_WORK(&vsock->rx_retry_work,
+			  virtio_transport_rx_retry_work);
 	INIT_WORK(&vsock->tx_work, virtio_transport_tx_work);
 	INIT_WORK(&vsock->event_work, virtio_transport_event_work);
 	INIT_WORK(&vsock->send_pkt_work, virtio_transport_send_pkt_work);
@@ -1229,6 +1267,10 @@ static void virtio_vsock_remove(struct virtio_device *vdev)
 	flush_work(&vsock->event_work);
 	flush_work(&vsock->send_pkt_work);
 	flush_work(&vsock->rx_work);
+	/* A refill from before vqs_del() may have armed the retry.  rx_run is
+	 * clear, so it cannot queue rx_work, but it must be dead before kfree().
+	 */
+	cancel_delayed_work_sync(&vsock->rx_retry_work);
 
 	mutex_unlock(&the_virtio_vsock_mutex);
 
@@ -1246,6 +1288,7 @@ static int virtio_vsock_freeze(struct virtio_device *vdev)
 	synchronize_rcu();
 
 	virtio_vsock_vqs_del(vsock);
+	cancel_delayed_work_sync(&vsock->rx_retry_work);
 
 	mutex_unlock(&the_virtio_vsock_mutex);
 
