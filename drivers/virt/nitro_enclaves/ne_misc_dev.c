@@ -4700,6 +4700,12 @@ static long ne_enclave_ioctl(struct file *file, unsigned int cmd, unsigned long 
 			 * named node is therefore honored or the request fails,
 			 * like ne_get_unused_core_from_cpu_pool() for dedicated
 			 * cores; NE_NUMA_ANY takes a vcpu_id from any node.
+			 *
+			 * Prefer an id on a core that already holds one of this
+			 * enclave's vCPUs, as ne_get_cpu_from_cpu_pool() does
+			 * for dedicated cores, so the ids form whole SMT cores
+			 * even where the parent does not number siblings
+			 * consecutively.
 			 */
 			u32 candidate;
 			bool found = false;
@@ -4713,9 +4719,15 @@ static long ne_enclave_ioctl(struct file *file, unsigned int cmd, unsigned long 
 				if (cpumask_test_cpu(candidate,
 						     ne_enclave->vcpu_ids))
 					continue;
-				vcpu_id = candidate;
-				found = true;
-				break;
+				if (!found) {
+					vcpu_id = candidate;
+					found = true;
+				}
+				if (cpumask_intersects(ne_enclave->vcpu_ids,
+						       topology_sibling_cpumask(candidate))) {
+					vcpu_id = candidate;
+					break;
+				}
 			}
 
 			if (!found) {
