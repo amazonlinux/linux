@@ -28,6 +28,7 @@ config CRYPTO_FIPS
 	depends on (CRYPTO_ANSI_CPRNG || CRYPTO_DRBG) && CRYPTO_SELFTESTS
 	depends on (MODULE_SIG || !MODULES)
 	select CRYPTO_HKDF
+	select CRYPTO_KDF800108_CTR
 	help
 	  This option enables the fips boot option which is
 	  required if you want the system to operate in a FIPS 200
