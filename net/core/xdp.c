@@ -740,13 +740,20 @@ struct sk_buff *xdp_build_skb_from_zc(struct xdp_buff *xdp)
 {
 	const struct xdp_rxq_info *rxq = xdp->rxq;
 	u32 len = xdp->data_end - xdp->data_meta;
-	u32 truesize = xdp->frame_sz;
 	struct sk_buff *skb = NULL;
 	struct page_pool *pp;
+	u32 truesize;
 	int metalen;
 	void *data;
 
 	if (!IS_ENABLED(CONFIG_PAGE_POOL))
+		return NULL;
+
+	/* frame_sz leaves no room for skb_shared_info, make sure it fits */
+	truesize = max_t(u32, xdp->frame_sz,
+			 SKB_HEAD_ALIGN(xdp->data_meta - xdp->data_hard_start +
+					LARGEST_ALIGN(len)));
+	if (unlikely(truesize > PAGE_SIZE))
 		return NULL;
 
 	local_lock_nested_bh(&system_page_pool.bh_lock);
