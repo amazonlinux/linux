@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0
+# Copyright Amazon.com Inc. or its affiliates.
+#
+# AWS Graviton cpuidle driver configuration
+#
+
+config AMAZON_GRAVITON_CPUIDLE
+	tristate "AWS Graviton cpuidle driver"
+	depends on ARM64 && ACPI && CPU_IDLE
+	help
+	  This driver adds a brief polling idle state before the default
+	  wfi (wait for interrupt) idle routine on AWS Graviton SOCs, to
+	  improve the performance of latency sensitive workloads. It only
+	  registers on AWS Nitro Graviton instances.
+
+	  To compile this driver as a module, choose M here.
+	  The module will be called cpuidle-graviton.
+
+config AMAZON_GRAVITON_CPUIDLE_KUNIT_TEST
+	tristate "KUnit tests for the AWS Graviton cpuidle driver" if !KUNIT_ALL_TESTS
+	depends on AMAZON_GRAVITON_CPUIDLE && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  KUnit tests for poll_until(), the bounded poll of a memory word
+	  used by the AWS Graviton cpuidle driver.
+
+	  To compile these tests as a module, choose M here.
+	  The module will be called cpuidle-graviton-kunit.
+
+	  If unsure, say N.
