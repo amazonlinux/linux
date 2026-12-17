@@ -794,6 +794,11 @@ static int kauditd_send_queue(struct sock *sk, u32 portid,
 
 	skb_tail = skb_peek_tail(queue);
 	while ((skb != skb_tail) && (skb = skb_dequeue(queue))) {
+		/* producers can refill the queue as fast as we drain it, in
+		 * which case kauditd_thread() never sleeps; yield here so we
+		 * don't monopolize the CPU under preempt=none */
+		cond_resched();
+
 		/* call the skb_hook for each skb we touch */
 		if (skb_hook)
 			(*skb_hook)(skb);
