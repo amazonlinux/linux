@@ -39,8 +39,8 @@
 #include "ena_debug.h"
 
 #define DRV_MODULE_GEN_MAJOR	2
-#define DRV_MODULE_GEN_MINOR	17
-#define DRV_MODULE_GEN_SUBMINOR	4
+#define DRV_MODULE_GEN_MINOR	19
+#define DRV_MODULE_GEN_SUBMINOR	0
 
 #define DRV_MODULE_NAME		"ena"
 #ifndef DRV_MODULE_GENERATION
@@ -157,6 +157,7 @@ struct ena_napi {
 	struct ena_ring *tx_ring;
 	struct ena_ring *rx_ring;
 	u32 qid;
+	const struct cpumask *aff_mask;
 	struct dim dim;
 };
 
@@ -534,7 +535,7 @@ struct ena_adapter {
 	 * 2. Indicates whether large LLQ is set or not after device
 	 *    initialization / configuration.
 	 */
-	enum ena_llq_header_size_policy_t llq_policy;
+	enum ena_llq_header_size_policy_t llq_hdr_size_policy;
 	bool large_llq_header_supported;
 
 	u16 max_tx_sgl_size;
@@ -668,6 +669,12 @@ static inline void ena_increase_stat(u64 *statp, u64 cnt,
 	u64_stats_update_begin(syncp);
 	(*statp) += cnt;
 	u64_stats_update_end(syncp);
+}
+
+static inline bool ena_napi_no_affinity_change(struct ena_napi *ena_napi)
+{
+	return !ena_napi->aff_mask ||
+	       cpumask_test_cpu(smp_processor_id(), ena_napi->aff_mask);
 }
 
 static inline void ena_update_tx_stats(struct ena_ring *tx_ring,
@@ -898,6 +905,7 @@ void ena_fill_rx_frags(struct ena_ring *rx_ring,
 		       struct xdp_buff *xdp,
 #endif /* ENA_XDP_MB_SUPPORT */
 		       struct sk_buff *skb);
+#ifdef ENA_AF_XDP_SUPPORT
 void ena_rx_checksum(struct ena_ring *rx_ring,
 		     struct ena_com_rx_ctx *ena_rx_ctx,
 		     struct sk_buff *skb);
@@ -905,6 +913,7 @@ void ena_set_rx_hash(struct ena_ring *rx_ring,
 		     struct ena_com_rx_ctx *ena_rx_ctx,
 		     struct sk_buff *skb);
 int ena_refill_rx_bufs(struct ena_ring *rx_ring, u32 num);
+#endif /* ENA_AF_XDP_SUPPORT */
 void ena_adjust_adaptive_rx_intr_moderation(struct ena_napi *ena_napi);
 
 static inline void handle_tx_comp_poll_error(struct ena_ring *tx_ring, u16 req_id, int rc)
@@ -1008,6 +1017,16 @@ static inline void ena_ring_tx_doorbell_locked(struct ena_adapter *adapter,
 	__netif_tx_lock(txq, smp_processor_id());
 	ena_ring_tx_doorbell(&adapter->tx_ring[qid]);
 	__netif_tx_unlock(txq);
+}
+
+static inline bool ena_dev_is_llq(struct ena_com_dev *ena_dev)
+{
+	return likely(ena_dev->tx_mem_queue_type != ENA_ADMIN_PLACEMENT_POLICY_HOST);
+}
+
+static inline bool ena_ring_is_llq(struct ena_ring *ring)
+{
+	return likely(ring->tx_mem_queue_type != ENA_ADMIN_PLACEMENT_POLICY_HOST);
 }
 
 #endif /* !(ENA_H) */
