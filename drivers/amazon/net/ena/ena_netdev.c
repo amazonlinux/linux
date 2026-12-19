@@ -11,6 +11,7 @@
 #endif /* CONFIG_RFS_ACCEL */
 #endif /* ENA_NETIF_ENABLE_CPU_RMAP */
 #include <linux/ethtool.h>
+#include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -760,7 +761,11 @@ static void ena_free_rx_page(struct ena_ring *rx_ring,
 	rx_info->page = NULL;
 }
 
+#ifdef ENA_AF_XDP_SUPPORT
 int ena_refill_rx_bufs(struct ena_ring *rx_ring, u32 num)
+#else
+static int ena_refill_rx_bufs(struct ena_ring *rx_ring, u32 num)
+#endif /* ENA_AF_XDP_SUPPORT */
 {
 	u16 next_to_use, req_id;
 	int rc;
@@ -1230,6 +1235,14 @@ static bool ena_try_rx_buf_page_reuse(struct ena_rx_buffer *rx_info, u16 buf_len
 {
 	struct ena_com_buf *ena_buf = &rx_info->ena_buf;
 
+	/* Don't reuse a page allocated from the emergency (pfmemalloc)
+	 * reserves. The stack drops skbs built on such pages for regular
+	 * sockets, so keeping the page in the ring would drop every packet
+	 * placed in it, even after the memory pressure is gone.
+	 */
+	if (unlikely(page_is_pfmemalloc(rx_info->page)))
+		return false;
+
 	/* More than ENA_MIN_RX_BUF_SIZE left in the reused buffer
 	 * for data + headroom + tailroom.
 	 */
@@ -1391,8 +1404,7 @@ struct sk_buff *ena_rx_skb_copybreak(struct ena_ring *rx_ring,
 	skb_mark_napi_id(skb, rx_ring->napi);
 #endif
 
-	/* Don't reuse the RX page if we're on the wrong NUMA */
-	if (page_to_nid(rx_info->page) != numa_mem_id())
+	if (!dev_page_is_reusable(rx_info->page))
 #ifdef ENA_PAGE_POOL_SUPPORT
 		ena_free_rx_page(rx_ring, true, rx_info);
 #else
@@ -1507,9 +1519,15 @@ static struct sk_buff *ena_rx_skb(struct ena_ring *rx_ring, u32 descs)
  * @ena_rx_ctx: received packet context/metadata
  * @skb: skb currently being received and modified
  */
+#ifdef ENA_AF_XDP_SUPPORT
 void ena_rx_checksum(struct ena_ring *rx_ring,
 		     struct ena_com_rx_ctx *ena_rx_ctx,
 		     struct sk_buff *skb)
+#else
+static void ena_rx_checksum(struct ena_ring *rx_ring,
+			    struct ena_com_rx_ctx *ena_rx_ctx,
+			    struct sk_buff *skb)
+#endif /* ENA_AF_XDP_SUPPORT */
 {
 	/* Rx csum disabled */
 	if (unlikely(!(rx_ring->netdev->features & NETIF_F_RXCSUM))) {
@@ -1564,9 +1582,15 @@ void ena_rx_checksum(struct ena_ring *rx_ring,
 
 }
 
+#ifdef ENA_AF_XDP_SUPPORT
 void ena_set_rx_hash(struct ena_ring *rx_ring,
 		     struct ena_com_rx_ctx *ena_rx_ctx,
 		     struct sk_buff *skb)
+#else
+static void ena_set_rx_hash(struct ena_ring *rx_ring,
+			    struct ena_com_rx_ctx *ena_rx_ctx,
+			    struct sk_buff *skb)
+#endif /* ENA_AF_XDP_SUPPORT */
 {
 	enum pkt_hash_types hash_type;
 
@@ -1697,6 +1721,10 @@ static int ena_clean_rx_irq(struct ena_ring *rx_ring, struct napi_struct *napi,
 		if (unlikely(!skb))
 			break;
 
+		if ((skb->len <= rx_ring->rx_copybreak) &&
+		    likely(ena_rx_ctx.descs == 1))
+			rx_copybreak_pkt++;
+
 		total_len += skb->len;
 
 		skb->protocol = eth_type_trans(skb, rx_ring->netdev);
@@ -1709,10 +1737,6 @@ static int ena_clean_rx_irq(struct ena_ring *rx_ring, struct napi_struct *napi,
 
 		if (unlikely(ena_hw_rx_timestamp_requested(adapter)))
 			skb_hwtstamps(skb)->hwtstamp = ns_to_ktime(ena_rx_ctx.timestamp);
-
-		if ((rx_ring->ena_bufs[0].len <= rx_ring->rx_copybreak) &&
-		    likely(ena_rx_ctx.descs == 1))
-			rx_copybreak_pkt++;
 
 #ifdef ENA_BUSY_POLL_SUPPORT
 		if (ena_bp_busy_polling(rx_ring))
@@ -1898,6 +1922,7 @@ static int ena_io_poll(struct napi_struct *napi, int budget)
 	int tx_work_done, tx_budget, ret, rx_work_done = 0, napi_comp_call = 0;
 	struct ena_napi *ena_napi = container_of(napi, struct ena_napi, napi);
 	struct ena_ring *tx_ring, *rx_ring;
+	bool aff_change;
 
 	tx_ring = ena_napi->tx_ring;
 	rx_ring = ena_napi->rx_ring;
@@ -1930,6 +1955,8 @@ static int ena_io_poll(struct napi_struct *napi, int budget)
 	if (likely(budget))
 		rx_work_done = ena_clean_rx_irq(rx_ring, napi, budget);
 
+	aff_change = budget && !ena_napi_no_affinity_change(ena_napi);
+
 	/* If the device is about to reset or down, avoid unmask
 	 * the interrupt and return 0 so NAPI won't reschedule
 	 */
@@ -1938,8 +1965,23 @@ static int ena_io_poll(struct napi_struct *napi, int budget)
 		napi_complete_done(napi, 0);
 		ret = 0;
 
-	} else if ((budget > rx_work_done) && (tx_budget > tx_work_done)) {
+	/* NAPI must not be completed when budget is 0 */
+	} else if (unlikely(!budget)) {
+		ret = 0;
+
+	/* Complete NAPI if all work is done, or if work is left but
+	 * this CPU is not the CPU of the queue's interrupt.
+	 */
+	} else if (((budget > rx_work_done) && (tx_budget > tx_work_done)) ||
+		   unlikely(aff_change)) {
 		napi_comp_call = 1;
+
+		/* The return value must be less than budget after completing.
+		 * On budget, the NAPI core assumes NAPI is still scheduled and
+		 * adds it back to this CPU's poll list.
+		 */
+		if (rx_work_done == budget)
+			rx_work_done--;
 
 		/* Update numa and unmask the interrupt only when schedule
 		 * from the interrupt context (vs from sk_busy_loop)
@@ -1959,7 +2001,11 @@ static int ena_io_poll(struct napi_struct *napi, int budget)
 			if (ena_com_get_adaptive_moderation_enabled(rx_ring->ena_dev))
 				ena_adjust_adaptive_rx_intr_moderation(ena_napi);
 
-			ena_update_ring_numa_node(rx_ring);
+			/* Don't update the NUMA node from a CPU that is not
+			 * the CPU of the queue's interrupt
+			 */
+			if (likely(!aff_change))
+				ena_update_ring_numa_node(rx_ring);
 			ena_unmask_interrupt(tx_ring, rx_ring, false);
 		}
 
@@ -2214,6 +2260,9 @@ static void ena_free_io_irq(struct ena_adapter *adapter)
 	u32 io_queue_count = adapter->num_io_queues;
 	struct ena_irq *irq;
 	int i;
+
+	for (i = 0; i < io_queue_count; i++)
+		adapter->ena_napi[i].aff_mask = NULL;
 
 #ifndef ENA_NETIF_ENABLE_CPU_RMAP
 #ifdef CONFIG_RFS_ACCEL
@@ -2495,6 +2544,13 @@ static int ena_create_io_tx_queue(struct ena_adapter *adapter, int qid)
 		return rc;
 	}
 
+	/* A new device queue has no interrupt delays. Make
+	 * prev_interrupt_interval differ from interrupt_interval, so that
+	 * the first unmask writes them.
+	 */
+	WRITE_ONCE(tx_ring->prev_interrupt_interval,
+		   ~READ_ONCE(tx_ring->interrupt_interval));
+
 	return rc;
 }
 
@@ -2561,6 +2617,13 @@ static int ena_create_io_rx_queue(struct ena_adapter *adapter, int qid)
 	}
 
 	ena_com_update_numa_node(rx_ring->ena_com_io_cq, rx_ring->numa_node);
+
+	/* A new device queue has no interrupt delays. Make
+	 * prev_interrupt_interval differ from interrupt_interval, so that
+	 * the first unmask writes them.
+	 */
+	WRITE_ONCE(rx_ring->prev_interrupt_interval,
+		   ~READ_ONCE(rx_ring->interrupt_interval));
 
 	return rc;
 err:
@@ -2825,6 +2888,13 @@ int ena_up(struct ena_adapter *adapter)
 	if (rc)
 		goto err_req_irq;
 
+	for (i = 0; i < adapter->num_io_queues; i++) {
+		u32 vector = adapter->irq_tbl[ENA_IO_IRQ_IDX(i)].vector;
+
+		adapter->ena_napi[i].aff_mask =
+			irq_get_effective_affinity_mask(vector);
+	}
+
 #ifdef ENA_NAPI_IRQ_AND_QUEUE_ASSOC
 	ena_associate_irq_and_napi(adapter);
 
@@ -3075,19 +3145,17 @@ int ena_update_queue_params(struct ena_adapter *adapter,
 	ena_init_io_rings(adapter, adapter->num_io_queues);
 
 #ifdef ENA_LARGE_LLQ_ETHTOOL
-	large_llq_changed = adapter->ena_dev->tx_mem_queue_type ==
-			    ENA_ADMIN_PLACEMENT_POLICY_DEV;
-	large_llq_changed &=
-		new_llq_header_len != adapter->ena_dev->tx_max_header_size;
+	large_llq_changed = ena_dev_is_llq(adapter->ena_dev) &&
+		(new_llq_header_len != adapter->ena_dev->tx_max_header_size);
 
 #endif /* ENA_LARGE_LLQ_ETHTOOL */
 	/* a check that the configuration is valid is done by caller */
 	if (large_llq_changed) {
 		bool large_llq_requested = new_llq_header_len == ENA_LLQ_LARGE_HEADER;
 
-		adapter->llq_policy = large_llq_requested ?
-					ENA_LLQ_HEADER_SIZE_POLICY_LARGE :
-					ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
+		adapter->llq_hdr_size_policy = large_llq_requested ?
+					       ENA_LLQ_HEADER_SIZE_POLICY_LARGE :
+					       ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
 
 		rc = ena_destroy_device(adapter, false);
 		rc |= ena_restore_device(adapter);
@@ -3224,7 +3292,7 @@ static void ena_tx_csum(struct ena_com_tx_ctx *ena_tx_ctx,
 static int ena_check_and_linearize_skb(struct ena_ring *tx_ring,
 				       struct sk_buff *skb)
 {
-	bool is_llq = likely(tx_ring->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV);
+	bool is_llq = ena_ring_is_llq(tx_ring);
 	bool too_many_tx_frags;
 	int rc;
 
@@ -3264,7 +3332,7 @@ static int ena_tx_map_skb(struct ena_ring *tx_ring,
 	tx_info->skb = skb;
 	ena_buf = tx_info->bufs;
 
-	if (likely(tx_ring->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV)) {
+	if (ena_ring_is_llq(tx_ring)) {
 		/* When the device is LLQ mode, the driver will copy
 		 * the header into the device memory space.
 		 * the ena_com layer assume the header is in a linear
@@ -4081,8 +4149,8 @@ static int ena_calc_io_queue_size(struct ena_adapter *adapter,
 	 */
 	if (adapter->tx_ring->ring_size) {
 		tx_queue_size = adapter->tx_ring->ring_size;
-	} else if (adapter->llq_policy == ENA_LLQ_HEADER_SIZE_POLICY_LARGE &&
-		   ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV) {
+	} else if (adapter->llq_hdr_size_policy == ENA_LLQ_HEADER_SIZE_POLICY_LARGE &&
+		   ena_dev_is_llq(ena_dev)) {
 		tx_queue_size = ENA_DEFAULT_WIDE_LLQ_RING_SIZE;
 	} else {
 		tx_queue_size = ENA_DEFAULT_RING_SIZE;
@@ -4098,7 +4166,7 @@ static int ena_calc_io_queue_size(struct ena_adapter *adapter,
 					  max_queue_ext->max_rx_sq_depth);
 		max_tx_queue_size = max_queue_ext->max_tx_cq_depth;
 
-		if (likely(ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV))
+		if (ena_dev_is_llq(ena_dev))
 			max_tx_queue_size = min_t(u32, max_tx_queue_size,
 						  llq->max_llq_depth);
 		else
@@ -4116,7 +4184,7 @@ static int ena_calc_io_queue_size(struct ena_adapter *adapter,
 					  max_queues->max_sq_depth);
 		max_tx_queue_size = max_queues->max_cq_depth;
 
-		if (likely(ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV))
+		if (ena_dev_is_llq(ena_dev))
 			max_tx_queue_size = min_t(u32, max_tx_queue_size,
 						  llq->max_llq_depth);
 		else
@@ -4129,8 +4197,8 @@ static int ena_calc_io_queue_size(struct ena_adapter *adapter,
 						 max_queues->max_packet_rx_descs);
 	}
 
-	if (adapter->llq_policy == ENA_LLQ_HEADER_SIZE_POLICY_LARGE) {
-		if (likely(ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV)) {
+	if (adapter->llq_hdr_size_policy == ENA_LLQ_HEADER_SIZE_POLICY_LARGE) {
+		if (ena_dev_is_llq(ena_dev)) {
 			u32 max_wide_llq_size = max_tx_queue_size;
 
 			if (llq->max_wide_llq_depth == 0) {
@@ -4152,7 +4220,8 @@ static int ena_calc_io_queue_size(struct ena_adapter *adapter,
 			dev_err(&adapter->pdev->dev,
 				"Forcing large headers failed: LLQ is disabled or device does not support large headers\n");
 
-			adapter->llq_policy = ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
+			adapter->llq_hdr_size_policy =
+				ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
 		}
 	}
 
@@ -4217,8 +4286,9 @@ static void ena_set_forced_llq_size_policy(struct ena_adapter *adapter)
 	 */
 	if (force_large_llq_header != FORCE_LARGE_LLQ_HEADER_UNINIT_VALUE) {
 		/* user selection is prioritized on top of device recommendation */
-		adapter->llq_policy = force_large_llq_header ? ENA_LLQ_HEADER_SIZE_POLICY_LARGE :
-							       ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
+		adapter->llq_hdr_size_policy = force_large_llq_header ?
+					       ENA_LLQ_HEADER_SIZE_POLICY_LARGE :
+					       ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
 	}
 }
 
@@ -4239,20 +4309,21 @@ static void ena_set_llq_configurations(struct ena_adapter *adapter,
 		!!(llq->entry_size_ctrl_supported &
 			ENA_ADMIN_LIST_ENTRY_SIZE_256B);
 
-	use_large_llq = adapter->llq_policy != ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
+	use_large_llq =
+		adapter->llq_hdr_size_policy != ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
 	use_large_llq &= adapter->large_llq_header_supported;
 
-	if (adapter->llq_policy == ENA_LLQ_HEADER_SIZE_POLICY_UNSPECIFIED)
+	if (adapter->llq_hdr_size_policy == ENA_LLQ_HEADER_SIZE_POLICY_UNSPECIFIED)
 		use_large_llq &= (llq->entry_size_recommended == ENA_ADMIN_LIST_ENTRY_SIZE_256B);
 
 	if (!use_large_llq) {
 		llq_config->llq_ring_entry_size = ENA_ADMIN_LIST_ENTRY_SIZE_128B;
 		llq_config->llq_ring_entry_size_value = 128;
-		adapter->llq_policy = ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
+		adapter->llq_hdr_size_policy = ENA_LLQ_HEADER_SIZE_POLICY_NORMAL;
 	} else {
 		llq_config->llq_ring_entry_size = ENA_ADMIN_LIST_ENTRY_SIZE_256B;
 		llq_config->llq_ring_entry_size_value = 256;
-		adapter->llq_policy = ENA_LLQ_HEADER_SIZE_POLICY_LARGE;
+		adapter->llq_hdr_size_policy = ENA_LLQ_HEADER_SIZE_POLICY_LARGE;
 	}
 }
 
@@ -4427,10 +4498,11 @@ static int ena_device_init(struct ena_adapter *adapter, struct pci_dev *pdev,
 	if (unlikely(rc))
 		goto err_admin_init;
 
-	if (likely(ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV))
+	if (ena_dev_is_llq(ena_dev))
 		dev_info(&pdev->dev, "ENA Large LLQ is %s\n",
-			adapter->llq_policy == ENA_LLQ_HEADER_SIZE_POLICY_LARGE ?
-			"enabled" : "disabled");
+			 adapter->llq_hdr_size_policy ==
+			 ENA_LLQ_HEADER_SIZE_POLICY_LARGE ?
+			 "enabled" : "disabled");
 
 	/* Turned on features shouldn't change due to reset. */
 	prev_netdev_features = adapter->netdev->features;
@@ -4618,7 +4690,7 @@ int ena_restore_device(struct ena_adapter *adapter)
 	mod_timer(&adapter->timer_service, round_jiffies(jiffies + HZ));
 	adapter->last_keep_alive_jiffies = jiffies;
 
-	return rc;
+	return 0;
 err_disable_msix:
 	ena_free_mgmnt_irq(adapter);
 	ena_disable_msix(adapter);
@@ -4903,8 +4975,8 @@ static int check_missing_comp_in_tx_queue(struct ena_adapter *adapter, struct en
 			  tx_ring->qid);
 		netif_err(adapter, tx_err, netdev,
 			  "[2/2] qid: %d, napi CPU: %d\n",
-			  adapter->rx_ring[tx_ring->qid].cpu,
-			  tx_ring->qid);
+			  tx_ring->qid,
+			  adapter->rx_ring[tx_ring->qid].cpu);
 
 		if (unlikely(READ_ONCE(ena_napi->last_intr_jiffies) == 0))
 			missing_first_interrupt = true;
@@ -5278,7 +5350,7 @@ static u32 ena_calc_max_io_queue_num(struct pci_dev *pdev,
 	}
 
 	/* In case of LLQ use the llq fields for the tx SQ/CQ */
-	if (likely(ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV))
+	if (ena_dev_is_llq(ena_dev))
 		io_tx_sq_num = get_feat_ctx->llq.max_llq_num;
 
 	max_num_io_queues = min_t(u32, num_online_cpus(), ENA_MAX_NUM_IO_QUEUES);
@@ -5567,7 +5639,7 @@ static int ena_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 		goto err_netdev_destroy;
 	}
 
-	adapter->llq_policy = ENA_LLQ_HEADER_SIZE_POLICY_UNSPECIFIED;
+	adapter->llq_hdr_size_policy = ENA_LLQ_HEADER_SIZE_POLICY_UNSPECIFIED;
 
 	ena_set_forced_llq_size_policy(adapter);
 
@@ -5640,7 +5712,7 @@ static int ena_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	adapter->last_monitored_qid = 0;
 
 	adapter->rx_copybreak = ENA_DEFAULT_RX_COPYBREAK;
-	if (likely(ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV))
+	if (ena_dev_is_llq(ena_dev))
 		adapter->disable_meta_caching =
 			!!(get_feat_ctx.llq.accel_mode.u.get.supported_flags &
 			   BIT(ENA_ADMIN_DISABLE_META_CACHING));
@@ -5798,6 +5870,8 @@ err_free_phc:
 	ena_phc_free(adapter);
 err_netdev_destroy:
 	free_netdev(netdev);
+	/* The adapter is freed with the netdev; only ena_dev and pdev remain valid. */
+	pci_set_drvdata(pdev, NULL);
 err_free_region:
 	ena_release_bars(ena_dev, pdev);
 err_free_ena_dev:
@@ -5867,8 +5941,12 @@ static void __ena_shutoff(struct pci_dev *pdev, bool shutdown)
 	} else {
 		rtnl_unlock();
 		unregister_netdev(netdev);
-		/* No access to adapter and netdev after this point */
 		free_netdev(netdev);
+		/* The adapter lives in the netdev private area, so it is freed
+		 * too. NULL them so later misuse faults instead of going unnoticed.
+		 */
+		adapter = NULL;
+		pci_set_drvdata(pdev, NULL);
 	}
 
 	ena_com_rss_destroy(ena_dev);
@@ -5972,7 +6050,7 @@ static int ena_resume(struct pci_dev *pdev)
 #endif /* CONFIG_PM */
 #ifdef ENA_GENERIC_PM_OPS
 
-static SIMPLE_DEV_PM_OPS(ena_pm_ops, ena_suspend, ena_resume);
+static DEFINE_SIMPLE_DEV_PM_OPS(ena_pm_ops, ena_suspend, ena_resume);
 #endif /* ENA_GENERIC_PM_OPS */
 
 static struct pci_driver ena_pci_driver = {
