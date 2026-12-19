@@ -837,8 +837,10 @@ static inline void ena_netif_napi_add(struct net_device *dev,
 #endif /* ENA_NETIF_NAPI_ADD_CONFIG */
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
-#define ENA_LARGE_LLQ_ETHTOOL
+#ifndef ENA_HAVE_DEFINE_SIMPLE_DEV_PM_OPS
+#undef DEFINE_SIMPLE_DEV_PM_OPS
+#define DEFINE_SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) \
+	SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn)
 #endif
 
 #ifndef FIELD_GET
@@ -933,12 +935,35 @@ static inline unsigned int cpumask_local_spread(unsigned int i, int node)
 }
 #endif /* ENA_HAVE_CPUMASK_LOCAL_SPREAD */
 
+#ifndef ENA_HAVE_DEV_PAGE_IS_REUSABLE
+static inline bool dev_page_is_reusable(struct page *page)
+{
+	return likely(page_to_nid(page) == numa_mem_id() &&
+		      !page_is_pfmemalloc(page));
+}
+#endif /* ENA_HAVE_DEV_PAGE_IS_REUSABLE */
+
 #ifndef ENA_HAVE_UPDATE_AFFINITY_HINT
 static inline int irq_update_affinity_hint(unsigned int irq, const struct cpumask *m)
 {
 	return 0;
 }
 #endif /* ENA_HAVE_UPDATE_AFFINITY_HINT */
+
+#ifndef ENA_HAVE_IRQ_GET_EFFECTIVE_AFFINITY_MASK
+#include <linux/irq.h>
+static inline const struct cpumask *
+irq_get_effective_affinity_mask(unsigned int irq)
+{
+#ifdef ENA_HAVE_IRQ_DATA_GET_EFFECTIVE_AFFINITY_MASK
+	struct irq_data *d = irq_get_irq_data(irq);
+
+	return d ? irq_data_get_effective_affinity_mask(d) : NULL;
+#else
+	return NULL;
+#endif /* ENA_HAVE_IRQ_DATA_GET_EFFECTIVE_AFFINITY_MASK */
+}
+#endif /* ENA_HAVE_IRQ_GET_EFFECTIVE_AFFINITY_MASK */
 
 #ifndef ENA_HAVE_ETHTOOL_PUTS
 #define ethtool_puts ethtool_sprintf
