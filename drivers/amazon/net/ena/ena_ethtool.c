@@ -1073,7 +1073,7 @@ static void ena_get_ringparam(struct net_device *netdev,
 	ring->tx_max_pending = adapter->max_tx_ring_size;
 	ring->rx_max_pending = adapter->max_rx_ring_size;
 #ifdef ENA_LARGE_LLQ_ETHTOOL
-	if (likely(adapter->ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV)) {
+	if (ena_dev_is_llq(adapter->ena_dev)) {
 		bool large_llq_supported = adapter->large_llq_header_supported;
 
 		kernel_ring->tx_push = true;
@@ -1124,20 +1124,16 @@ static int ena_set_ringparam(struct net_device *netdev,
 	new_tx_push_buf_len = adapter->ena_dev->tx_max_header_size;
 #ifdef ENA_LARGE_LLQ_ETHTOOL
 
-	if ((adapter->ena_dev->tx_mem_queue_type == ENA_ADMIN_PLACEMENT_POLICY_DEV) !=
-	    kernel_ring->tx_push) {
+	if (ena_dev_is_llq(adapter->ena_dev) != kernel_ring->tx_push) {
 		NL_SET_ERR_MSG_MOD(extack, "Push mode state cannot be modified");
 		return -EINVAL;
 	}
 
 	/* Validate that the push buffer is supported on the underlying device */
 	if (kernel_ring->tx_push_buf_len) {
-		enum ena_admin_placement_policy_type placement;
-
 		new_tx_push_buf_len = kernel_ring->tx_push_buf_len;
 
-		placement = adapter->ena_dev->tx_mem_queue_type;
-		if (unlikely(placement == ENA_ADMIN_PLACEMENT_POLICY_HOST))
+		if (unlikely(!ena_dev_is_llq(adapter->ena_dev)))
 			return -EOPNOTSUPP;
 
 		if (new_tx_push_buf_len != ENA_LLQ_HEADER &&
@@ -2066,8 +2062,8 @@ void ena_dump_stats_to_log(struct ena_adapter *adapter)
 {
 	struct ena_stats_buffers *s_buf = &adapter->stats_buffers;
 	bool include_phc = ena_phc_is_active(adapter);
-	int base_stats_num, queue_stats_num, i, j, k;
 	struct net_device *netdev = adapter->netdev;
+	int base_stats_num, i, j, k;
 
 	if (!s_buf->base_strings_buf || !s_buf->queue_strings_buf ||
 	    !s_buf->base_data_buf || !s_buf->queue_data_buf)
@@ -2075,7 +2071,6 @@ void ena_dump_stats_to_log(struct ena_adapter *adapter)
 
 	base_stats_num = ena_get_base_sw_stats_count(adapter,
 						     include_phc);
-	queue_stats_num = ena_get_queue_sw_stats_count(adapter, true);
 
 	ena_get_base_strings(adapter, s_buf->base_strings_buf, false);
 	ena_get_queue_strings(adapter, s_buf->queue_strings_buf, true);
